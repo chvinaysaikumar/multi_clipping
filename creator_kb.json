@@ -1,0 +1,778 @@
+{
+  "creators": {
+    "vod_qpaxsdfb_xe": {
+      "display_name": "vod_QPAXSDfb_xE",
+      "categories": [
+        "highlights",
+        "cricket"
+      ],
+      "topics": [],
+      "winning_hooks": [
+        "WHAT THE HELL IS HAPPENING IN AVENGERS",
+        "POV YOU JUST SAW THE DOCTOR DOOM TRAILER",
+        "AVENGERS: WATCHING A MOVIE TRAILER IS NOT LARPING",
+        "DOCTOR DOOM REVEALED IN NEW AVENGERS TRAILER",
+        "I DID NOT EXPECT TO SEE THIS HAPPENING",
+        "OH MY GOD THIS IS THE ADVENTURE"
+      ],
+      "cam": "0.0,0.494,0.373,0.442",
+      "language": "",
+      "updated_at": "2026-11-26T17:08:27"
+    },
+    "mrbeastgaming": {
+      "display_name": "MrBeast Gaming",
+      "categories": [
+        "gaming"
+      ],
+      "topics": [
+        "Extreme survival challenges with massive financial incentives",
+        "First to achieve a specific goal wins",
+        "High-stakes real-life rewards for in-game actions"
+      ],
+      "winning_hooks": [],
+      "cam": "",
+      "language": "",
+      "updated_at": "2026-11-26T18:36:53",
+      "channel_url": "https://www.youtube.com/@MrBeastGaming",
+      "dna": {
+        "display_name": "MrBeast Gaming",
+        "acting_style": "High-energy, fast-paced chaos driven by extreme stakes, genuine reactions, and constant physical movement.",
+        "speaking_style": "Rapid-fire, authoritative, and direct English with a high-intensity, urgent tone that prioritizes immediate clarity of the challenge.",
+        "catchphrases": [
+          "Start the timer",
+          "Whoever gets to it first wins",
+          "I'm giving away",
+          "Pack your bags",
+          "Time's up",
+          "I'm going to buy your plane ticket",
+          "Oh my god",
+          "This is crazy"
+        ],
+        "top_viral_formats": [
+          "High-stakes real-life rewards for in-game actions",
+          "First to achieve a specific goal wins",
+          "Extreme survival challenges with massive financial incentives"
+        ],
+        "hook_formulas": [
+          "I'm giving away [High Value Item] to [Target Audience]",
+          "First to [Difficult Task] keeps [High Value Reward]",
+          "Whatever you build in [Game], I'll send you there in real life"
+        ],
+        "avoid_patterns": [
+          "Slow-paced, purely informational gameplay without a clear, high-stakes reward",
+          "Long-form, non-competitive exploration videos"
+        ],
+        "ideal_profile": "gaming",
+        "ideal_layout": "crop",
+        "focus": "viral",
+        "best_clip_len_s": 32,
+        "pre_s": 14,
+        "post_s": 14,
+        "tighten": false,
+        "summary_one_liner": "Focus exclusively on clips that establish a high-stakes challenge within the first three seconds and deliver a clear, life-changing reward.",
+        "channel_url": "https://www.youtube.com/@MrBeastGaming",
+        "avg_views": 66350000,
+        "median_views": 59000000,
+        "max_views": 345000000,
+        "total_sampled": 21,
+        "top_performing_titles": [
+          "Subscribe For A Laptop",
+          "First To Mine A Diamond, Keeps It!",
+          "Exploring My Abandoned Minecraft Server",
+          "$10,000 Every Day You Survive In Minecraft",
+          "Build It, Go There!"
+        ],
+        "viral_outliers": [
+          {
+            "title": "Subscribe For A Laptop",
+            "url": "https://www.youtube.com/shorts/V28Ac6xJTjk",
+            "view_count": 345000000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 5.8
+          },
+          {
+            "title": "First To Mine A Diamond, Keeps It!",
+            "url": "https://www.youtube.com/shorts/3yEnPrLt8e4",
+            "view_count": 100000000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 1.7
+          },
+          {
+            "title": "Exploring My Abandoned Minecraft Server",
+            "url": "https://www.youtube.com/watch?v=PRp5Y543LN0",
+            "view_count": 94000000,
+            "duration": 1185.0,
+            "is_short": false,
+            "outlier_ratio": 1.6
+          },
+          {
+            "title": "$10,000 Every Day You Survive In Minecraft",
+            "url": "https://www.youtube.com/watch?v=h8VE9_aHd94",
+            "view_count": 83000000,
+            "duration": 3458.0,
+            "is_short": false,
+            "outlier_ratio": 1.4
+          },
+          {
+            "title": "Build It, Go There!",
+            "url": "https://www.youtube.com/shorts/SxNn1AjvMzM",
+            "view_count": 79000000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 1.3
+          },
+          {
+            "title": "I Survived 100 Hours In GTA 6",
+            "url": "https://www.youtube.com/watch?v=ymCHX_Dcc-U",
+            "view_count": 74000000,
+            "duration": 1821.0,
+            "is_short": false,
+            "outlier_ratio": 1.3
+          }
+        ],
+        "ai_status": "gemini_ok:gemini-3.1-flash-lite",
+        "updated_at": "2026-11-26T18:36:53",
+        "updated_epoch": 1795698413.008039
+      }
+    },
+    "kaicenatlive": {
+      "display_name": "Kai Cenat Live",
+      "categories": [
+        "gaming"
+      ],
+      "topics": [
+        "Over-the-top reactions to major pop-culture trailers",
+        "Collaborations with other high-profile creators (IShowSpeed)",
+        "Extreme marathon challenges (GTA VI)",
+        "High-stakes cultural moments or award show appearances"
+      ],
+      "winning_hooks": [],
+      "cam": "",
+      "language": "",
+      "updated_at": "2026-11-26T18:57:02",
+      "channel_url": "https://www.youtube.com/@KaiCenatLive",
+      "dna": {
+        "display_name": "Kai Cenat Live",
+        "acting_style": "High-energy, performative chaos characterized by exaggerated physical reactions, loud outbursts, and genuine, unfiltered banter with his inner circle.",
+        "speaking_style": "Fast-paced, colloquial AAVE-heavy dialogue delivered with rapid-fire delivery, frequent interruptions, and high-intensity emotional inflection.",
+        "catchphrases": [
+          "My bad, y'all",
+          "Bro, I ain't gon' lie",
+          "What the...",
+          "Chat, look at this",
+          "You're buggin'",
+          "Nah, that's crazy",
+          "I'm dead"
+        ],
+        "top_viral_formats": [
+          "High-stakes cultural moments or award show appearances",
+          "Extreme marathon challenges (GTA VI)",
+          "Collaborations with other high-profile creators (IShowSpeed)",
+          "Over-the-top reactions to major pop-culture trailers"
+        ],
+        "hook_formulas": [
+          "Immediate visual chaos or high-stakes reaction starting at frame one",
+          "Direct address to the audience regarding a massive, trending event",
+          "Starting mid-sentence during an intense, high-volume argument or realization"
+        ],
+        "avoid_patterns": [
+          "Slow-paced, instructional, or 'first time playing' gameplay that lacks a specific challenge or high-stakes goal"
+        ],
+        "ideal_profile": "gaming",
+        "ideal_layout": "crop",
+        "focus": "viral",
+        "best_clip_len_s": 32,
+        "pre_s": 14,
+        "post_s": 14,
+        "tighten": false,
+        "summary_one_liner": "Prioritize high-intensity, high-stakes moments where Kai's personality clashes with major cultural events or extreme gaming challenges.",
+        "channel_url": "https://www.youtube.com/@KaiCenatLive",
+        "avg_views": 1003850,
+        "median_views": 707000,
+        "max_views": 5800000,
+        "total_sampled": 40,
+        "top_performing_titles": [
+          "Kai Cenat & Tyla Win The Award For Best Mainstream Collab 💀",
+          "Kai Cenat Did Everything For His GTA VI Trailer 💀",
+          "GTA 6 MARATHON | Official Trailer",
+          "Fanum Is Worried He Would Have To Skip Thanksgiving To Play GTA VI 😂",
+          "Who Can Make The Most Money In GTA 6? (Ft. IShowSpeed)"
+        ],
+        "viral_outliers": [
+          {
+            "title": "Kai Cenat & Tyla Win The Award For Best Mainstream Collab 💀",
+            "url": "https://www.youtube.com/shorts/4o3N0dqeoxU",
+            "view_count": 5800000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 8.2
+          },
+          {
+            "title": "Kai Cenat Did Everything For His GTA VI Trailer 💀",
+            "url": "https://www.youtube.com/shorts/OoeMUcea4q4",
+            "view_count": 3800000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 5.4
+          },
+          {
+            "title": "GTA 6 MARATHON | Official Trailer",
+            "url": "https://www.youtube.com/watch?v=_AY5krZErfg",
+            "view_count": 3000000,
+            "duration": 179.0,
+            "is_short": false,
+            "outlier_ratio": 4.2
+          },
+          {
+            "title": "Fanum Is Worried He Would Have To Skip Thanksgiving To Play GTA VI 😂",
+            "url": "https://www.youtube.com/shorts/6rsPRMXT09A",
+            "view_count": 2300000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 3.3
+          },
+          {
+            "title": "Who Can Make The Most Money In GTA 6? (Ft. IShowSpeed)",
+            "url": "https://www.youtube.com/watch?v=Hcg067atjCU",
+            "view_count": 2000000,
+            "duration": 4869.0,
+            "is_short": false,
+            "outlier_ratio": 2.8
+          },
+          {
+            "title": "Kai Cenat Got Humbled On GTA VI 😭",
+            "url": "https://www.youtube.com/shorts/oOzXeZItxBw",
+            "view_count": 1800000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 2.5
+          }
+        ],
+        "ai_status": "gemini_ok:gemini-3.1-flash-lite",
+        "updated_at": "2026-11-26T18:57:02",
+        "updated_epoch": 1795699622.8595128
+      }
+    },
+    "kai_cenat_live": {
+      "display_name": "Kai Cenat Live",
+      "categories": [
+        "gaming"
+      ],
+      "topics": [],
+      "winning_hooks": [
+        "HE THOUGHT HE WAS RICH THEN REALITY HIT",
+        "ONE MISTAKE MAKES THE ENTIRE MISSION RESTART",
+        "A SINGLE MISSED PROMPT RUINS THE ENTIRE ROBBERY",
+        "POV YOU ARE ROBBING A BANK AND PANICKING",
+        "HOW DOES A SIMPLE HEIST FALL APART THIS FAST",
+        "HE LOSES ALL ONE MILLION DOLLARS INSTANTLY",
+        "GREEDY: ONE MISTAKE ENDS THE HEIST",
+        "STILL WONDERING IF THAT WAS THE SMOOTHEST LICK",
+        "BOTCHED: A PERFECT BANK HEIST FALLS APART",
+        "HE JUST REALIZED HE WAS BEING LIED TO"
+      ],
+      "cam": "0.0,0.318,0.126,0.18",
+      "language": "",
+      "updated_at": "2026-11-27T02:04:11"
+    },
+    "https_www_youtube_com_watch_v_wrmfadm9y7o": {
+      "display_name": "https://www.youtube.com/watch?v=WRmFAdM9Y7o",
+      "categories": [
+        "highlights"
+      ],
+      "topics": [
+        "High-stakes highlight moments"
+      ],
+      "winning_hooks": [],
+      "cam": "",
+      "language": "",
+      "updated_at": "2026-11-28T00:13:29",
+      "channel_url": "https://www.youtube.com/watch?v=WRmFAdM9Y7o",
+      "dna": {
+        "display_name": "https://www.youtube.com/watch?v=WRmFAdM9Y7o",
+        "acting_style": "Dynamic on-camera presence anchored around surprise payoffs and emotional reactions.",
+        "speaking_style": "Punchy conversational pacing geared toward retention hooks.",
+        "catchphrases": [
+          "no way",
+          "watch this",
+          "wait",
+          "insane",
+          "let's go"
+        ],
+        "top_viral_formats": [
+          "High-stakes highlight moments"
+        ],
+        "hook_formulas": [
+          "Lead immediately with the visual stake or surprising question in second 0-3",
+          "Contrast plan vs chaotic payoff"
+        ],
+        "avoid_patterns": [
+          "Slow unstructured setup without clear stakes"
+        ],
+        "ideal_profile": "highlights",
+        "ideal_layout": "crop",
+        "focus": "viral",
+        "best_clip_len_s": 30,
+        "pre_s": 14,
+        "post_s": 14,
+        "tighten": false,
+        "summary_one_liner": "https://www.youtube.com/watch?v=WRmFAdM9Y7o performs best in highlights mode with ~30s payoff clips.",
+        "channel_url": "https://www.youtube.com/watch?v=WRmFAdM9Y7o",
+        "avg_views": 0,
+        "median_views": 0,
+        "max_views": 0,
+        "total_sampled": 0,
+        "top_performing_titles": [],
+        "viral_outliers": [],
+        "ai_status": "insufficient_channel_data",
+        "updated_at": "2026-11-28T00:13:29",
+        "updated_epoch": 1795805009.015985
+      }
+    },
+    "speed": {
+      "display_name": "speed",
+      "categories": [
+        "cricket",
+        "gaming"
+      ],
+      "topics": [],
+      "winning_hooks": [
+        "ASHAMED: THE MOMENT HE CHANGED EVERYTHING",
+        "ALLIGATOR: A NEAR DEATH EXPERIENCE IN GAME",
+        "THE ONE ROMANTIC SCENE THAT ENDS IN TOTAL DISASTER",
+        "CAN HE ESCAPE THE ALLIGATOR IN TIME",
+        "STEALING A SCOOTER FROM AN ELDERLY WOMAN",
+        "TELL YOU IMAGINE I DIE TO AN ALLIGATOR"
+      ],
+      "cam": "0.0,0.425,0.115,0.187",
+      "language": "",
+      "updated_at": "2026-11-28T23:18:00"
+    },
+    "skysportscricket": {
+      "display_name": "Sky Sports Cricket",
+      "categories": [
+        "sports"
+      ],
+      "topics": [
+        "Expert punditry reactions to major match turning points",
+        "Last-wicket thriller finishes",
+        "Controversial 'Sandpapergate' or player crisis narratives",
+        "Historical upset/record-breaking run chases"
+      ],
+      "winning_hooks": [],
+      "cam": "",
+      "language": "",
+      "updated_at": "2026-11-28T22:15:51",
+      "channel_url": "https://www.youtube.com/@skysportscricket",
+      "dna": {
+        "display_name": "Sky Sports Cricket",
+        "acting_style": "Expert analysts engage in high-energy, reactive banter that balances technical breakdown with genuine shock at unpredictable match outcomes.",
+        "speaking_style": "Professional, fast-paced British English commentary characterized by authoritative storytelling and rhythmic, high-stakes emotional escalation.",
+        "catchphrases": [
+          "Game for the ages",
+          "Snatch defeat from the jaws of victory",
+          "Something special",
+          "Change of intent",
+          "Under pressure",
+          "Remarkable",
+          "Instant reaction"
+        ],
+        "top_viral_formats": [
+          "Historical upset/record-breaking run chases",
+          "Controversial 'Sandpapergate' or player crisis narratives",
+          "Last-wicket thriller finishes",
+          "Expert punditry reactions to major match turning points"
+        ],
+        "hook_formulas": [
+          "Start with the final score/result: 'Second highest run chase in the history of the game!'",
+          "Immediate situational tension: 'I reckon about 10,000 people left the stadium thinking it was all done.'",
+          "Direct conflict/crisis framing: 'Usman Khawaja breaks his silence on...'"
+        ],
+        "avoid_patterns": [
+          "Slow-paced technical masterclasses or 'how-to' tutorials",
+          "Generic post-match reflections that lack a specific 'game-changing' narrative"
+        ],
+        "ideal_profile": "sports",
+        "ideal_layout": "podcast_cut",
+        "focus": "viral",
+        "best_clip_len_s": 32,
+        "pre_s": 14,
+        "post_s": 14,
+        "tighten": false,
+        "summary_one_liner": "Prioritize high-stakes, narrative-driven moments where pundits react to historic upsets or intense controversies rather than standard technical analysis.",
+        "channel_url": "https://www.youtube.com/@skysportscricket",
+        "avg_views": 154378,
+        "median_views": 97000,
+        "max_views": 877000,
+        "total_sampled": 40,
+        "top_performing_titles": [
+          "Sangakkara and Nasser react to Sri Lanka beating England in second-highest ODI chase!",
+          "INSTANT REACTION! Pakistan stun England with epic Shadab & Rauf last-wicket stand | ODI tri-series",
+          "Usman Khawaja breaks his silence on ‘Sandpapergate' | Sky Sports Cricket Podcast",
+          "Australian cricket in crisis: Latest on 'Sandpapergate' after Bancroft and Cummins developments",
+          "Reacting to Usman Khawaja's 'Sandpapergate' claims | Sky Sports Cricket Podcast"
+        ],
+        "viral_outliers": [
+          {
+            "title": "Sangakkara and Nasser react to Sri Lanka beating England in second-highest ODI chase!",
+            "url": "https://www.youtube.com/watch?v=dZETqIrfPxI",
+            "view_count": 877000,
+            "duration": 990.0,
+            "is_short": false,
+            "outlier_ratio": 9.0
+          },
+          {
+            "title": "INSTANT REACTION! Pakistan stun England with epic Shadab & Rauf last-wicket stand | ODI tri-series",
+            "url": "https://www.youtube.com/watch?v=DCx1tHXYyas",
+            "view_count": 802000,
+            "duration": 985.0,
+            "is_short": false,
+            "outlier_ratio": 8.3
+          },
+          {
+            "title": "Usman Khawaja breaks his silence on ‘Sandpapergate' | Sky Sports Cricket Podcast",
+            "url": "https://www.youtube.com/watch?v=Rse0k0XP3B4",
+            "view_count": 467000,
+            "duration": 4309.0,
+            "is_short": false,
+            "outlier_ratio": 4.8
+          },
+          {
+            "title": "Australian cricket in crisis: Latest on 'Sandpapergate' after Bancroft and Cummins developments",
+            "url": "https://www.youtube.com/watch?v=ysv2Ii9K_kA",
+            "view_count": 454000,
+            "duration": 2332.0,
+            "is_short": false,
+            "outlier_ratio": 4.7
+          },
+          {
+            "title": "Reacting to Usman Khawaja's 'Sandpapergate' claims | Sky Sports Cricket Podcast",
+            "url": "https://www.youtube.com/watch?v=xbEzTAUW6JY",
+            "view_count": 407000,
+            "duration": 2274.0,
+            "is_short": false,
+            "outlier_ratio": 4.2
+          },
+          {
+            "title": "SOUND ON! Virat Kohli in the nets getting throwdowns from Nasser Hussain #india #cricket",
+            "url": "https://www.youtube.com/shorts/Hc5KB4fiDVI",
+            "view_count": 214000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 2.2
+          }
+        ],
+        "ai_status": "gemini_ok:gemini-3.1-flash-lite",
+        "updated_at": "2026-11-28T22:15:51",
+        "updated_epoch": 1795884351.037036
+      }
+    },
+    "cricinfo": {
+      "display_name": "Cricinfo",
+      "categories": [
+        "sports"
+      ],
+      "topics": [
+        "Polarizing 'Yes or No' (हां या ना) opinion debates on team selection",
+        "Rapid-fire 'Would You Rather' scenarios",
+        "Blind ranking challenges with professional players"
+      ],
+      "winning_hooks": [],
+      "cam": "",
+      "language": "",
+      "updated_at": "2026-11-28T22:58:11",
+      "channel_url": "https://www.youtube.com/@cricinfo",
+      "dna": {
+        "display_name": "Cricinfo",
+        "acting_style": "They leverage high-energy duo banter and playful, candid player interactions that strip away the formal 'press conference' veneer.",
+        "speaking_style": "A rapid-fire, conversational Hinglish delivery that balances expert analytical depth with casual, opinionated 'pub-talk' rhythm.",
+        "catchphrases": [
+          "हां या ना",
+          "समझ से परे है",
+          "जी बिल्कुल",
+          "I've had a shocker",
+          "That can't happen",
+          "Just kidding",
+          "It's easy for him"
+        ],
+        "top_viral_formats": [
+          "Blind ranking challenges with professional players",
+          "Rapid-fire 'Would You Rather' scenarios",
+          "Polarizing 'Yes or No' (हां या ना) opinion debates on team selection"
+        ],
+        "hook_formulas": [
+          "Direct question to the guest: 'Would you rather [X] or [Y]?'",
+          "Controversial statement hook: '[Player Name] being dropped is beyond understanding.'",
+          "Immediate action hook: 'Blind ranking [Category] with [Player Name].'"
+        ],
+        "avoid_patterns": [
+          "Long-form match reviews or dry, play-by-play commentary without a clear debate angle",
+          "Extended technical analysis segments exceeding 5 minutes"
+        ],
+        "ideal_profile": "sports",
+        "ideal_layout": "duo_split",
+        "focus": "viral",
+        "best_clip_len_s": 32,
+        "pre_s": 14,
+        "post_s": 14,
+        "tighten": false,
+        "summary_one_liner": "Prioritize high-stakes player dilemmas and polarizing 'Yes or No' opinion segments that force guests to reveal their unfiltered competitive personality.",
+        "channel_url": "https://www.youtube.com/@cricinfo",
+        "avg_views": 26457,
+        "median_views": 17500,
+        "max_views": 102000,
+        "total_sampled": 40,
+        "top_performing_titles": [
+          "Chris Woakes is reasonably happy with his blind ranking 😏",
+          "Ash and Puji's hilarious 'Would You Rather' 😅",
+          "हां या ना: #MohammedSiraj को लगातार बाहर रखने की ज़िद समझ से परे है",
+          "हां या ना: #Akashdeep रेड बॉल में #Bumrah, #Siraj के बाद भारत के बेस्ट पेसर हैं",
+          "हां या ना: #RishabhPant इस दशक के बेस्ट टेस्ट विकेटकीपर बल्लेबाज़ हैं"
+        ],
+        "viral_outliers": [
+          {
+            "title": "Chris Woakes is reasonably happy with his blind ranking 😏",
+            "url": "https://www.youtube.com/shorts/-ToB3xqjsR0",
+            "view_count": 102000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 5.8
+          },
+          {
+            "title": "Ash and Puji's hilarious 'Would You Rather' 😅",
+            "url": "https://www.youtube.com/shorts/BDXz6wPds7A",
+            "view_count": 94000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 5.4
+          },
+          {
+            "title": "हां या ना: #MohammedSiraj को लगातार बाहर रखने की ज़िद समझ से परे है",
+            "url": "https://www.youtube.com/watch?v=y_48kjCEuvI",
+            "view_count": 89000,
+            "duration": 93.0,
+            "is_short": false,
+            "outlier_ratio": 5.1
+          },
+          {
+            "title": "हां या ना: #Akashdeep रेड बॉल में #Bumrah, #Siraj के बाद भारत के बेस्ट पेसर हैं",
+            "url": "https://www.youtube.com/watch?v=xiwZKrl8N4I",
+            "view_count": 73000,
+            "duration": 102.0,
+            "is_short": false,
+            "outlier_ratio": 4.2
+          },
+          {
+            "title": "हां या ना: #RishabhPant इस दशक के बेस्ट टेस्ट विकेटकीपर बल्लेबाज़ हैं",
+            "url": "https://www.youtube.com/watch?v=L8kyZZC7YDk",
+            "view_count": 69000,
+            "duration": 104.0,
+            "is_short": false,
+            "outlier_ratio": 3.9
+          },
+          {
+            "title": "हां या ना: #TeamIndia के लिए अब WTC फ़ाइनल में पहुंचना बेहद मुश्किल है",
+            "url": "https://www.youtube.com/watch?v=XnJqVJTM8n4",
+            "view_count": 62000,
+            "duration": 100.0,
+            "is_short": false,
+            "outlier_ratio": 3.5
+          }
+        ],
+        "ai_status": "gemini_ok:gemini-3.1-flash-lite",
+        "updated_at": "2026-11-28T22:58:11",
+        "updated_epoch": 1795886891.6908681
+      }
+    },
+    "lordscricketground": {
+      "display_name": "Lord's Cricket Ground",
+      "categories": [
+        "sports"
+      ],
+      "topics": [
+        "High-stakes match moments featuring global superstars",
+        "Cinematic atmosphere/lifestyle montages of the venue",
+        "Iconic player walk-outs at the Long Room"
+      ],
+      "winning_hooks": [],
+      "cam": "",
+      "language": "",
+      "updated_at": "2026-11-28T22:59:47",
+      "channel_url": "https://www.youtube.com/@lordscricketground",
+      "dna": {
+        "display_name": "Lord's Cricket Ground",
+        "acting_style": "They maintain a reverent, cinematic, and observational tone that emphasizes the grandeur and historical prestige of the venue.",
+        "speaking_style": "Formal, crisp, and atmospheric narration that prioritizes dramatic pauses and evocative descriptions of the cricketing environment.",
+        "catchphrases": [
+          "The stage is set",
+          "The Home of Cricket",
+          "There's nothing like this",
+          "Walk out",
+          "A day at Lord's",
+          "Premium hospitality"
+        ],
+        "top_viral_formats": [
+          "Iconic player walk-outs at the Long Room",
+          "Cinematic atmosphere/lifestyle montages of the venue",
+          "High-stakes match moments featuring global superstars"
+        ],
+        "hook_formulas": [
+          "Immediate visual of a superstar walking through the iconic Long Room",
+          "Cinematic wide shot of the stadium with a voiceover establishing the 'Home of Cricket' prestige",
+          "Rapid-fire montage of crowd energy paired with a definitive statement about the venue"
+        ],
+        "avoid_patterns": [
+          "Long-form interviews or static 'quickfire' Q&A sessions that lack visual spectacle",
+          "Niche technical analysis or historical myth-busting that lacks a high-profile player hook"
+        ],
+        "ideal_profile": "sports",
+        "ideal_layout": "fit",
+        "focus": "viral",
+        "best_clip_len_s": 32,
+        "pre_s": 14,
+        "post_s": 14,
+        "tighten": false,
+        "summary_one_liner": "Focus exclusively on the 'pilgrimage' aspect of the sport by clipping high-profile player entrances and cinematic atmosphere that reinforces the venue's status as the ultimate cricket destination.",
+        "channel_url": "https://www.youtube.com/@lordscricketground",
+        "avg_views": 680789,
+        "median_views": 48000,
+        "max_views": 12000000,
+        "total_sampled": 40,
+        "top_performing_titles": [
+          "Virat Kohli walks out at Lord's",
+          "There's Nothing Like This - A Day at Lord's, The Home of Cricket",
+          "There's Nothing Like This - Premium Hospitality at Lord's",
+          "There's Nothing Like This - Lord's, The Home of Cricket",
+          "Harmanpreet Kaur walk out"
+        ],
+        "viral_outliers": [
+          {
+            "title": "Virat Kohli walks out at Lord's",
+            "url": "https://www.youtube.com/shorts/O3AGRjIaVds",
+            "view_count": 12000000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 250.0
+          },
+          {
+            "title": "There's Nothing Like This - A Day at Lord's, The Home of Cricket",
+            "url": "https://www.youtube.com/watch?v=etp8NL5yQ-w",
+            "view_count": 3400000,
+            "duration": 38.0,
+            "is_short": true,
+            "outlier_ratio": 70.8
+          },
+          {
+            "title": "There's Nothing Like This - Premium Hospitality at Lord's",
+            "url": "https://www.youtube.com/watch?v=rBfhoaCa0TE",
+            "view_count": 3200000,
+            "duration": 27.0,
+            "is_short": true,
+            "outlier_ratio": 66.7
+          },
+          {
+            "title": "There's Nothing Like This - Lord's, The Home of Cricket",
+            "url": "https://www.youtube.com/watch?v=xUZPV_k6oh8",
+            "view_count": 1700000,
+            "duration": 31.0,
+            "is_short": true,
+            "outlier_ratio": 35.4
+          },
+          {
+            "title": "Harmanpreet Kaur walk out",
+            "url": "https://www.youtube.com/shorts/pRjqMPcoAZs",
+            "view_count": 1700000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 35.4
+          },
+          {
+            "title": "Babar Azam Lord's walk out",
+            "url": "https://www.youtube.com/shorts/S32K2-sikVk",
+            "view_count": 1000000,
+            "duration": 0.0,
+            "is_short": true,
+            "outlier_ratio": 20.8
+          }
+        ],
+        "ai_status": "gemini_ok:gemini-3.1-flash-lite",
+        "updated_at": "2026-11-28T22:59:47",
+        "updated_epoch": 1795886987.2653532
+      }
+    },
+    "https_www_youtube_com_watch_v_rohezmhzxzm": {
+      "display_name": "Dinesh Karthik & Virat Kohli",
+      "categories": [
+        "sports"
+      ],
+      "topics": [
+        "Behind-the-scenes locker room mentality",
+        "Intimate peer-to-peer athlete interviews",
+        "High-stakes career retrospectives"
+      ],
+      "winning_hooks": [],
+      "cam": "",
+      "language": "",
+      "updated_at": "2026-11-28T23:29:12",
+      "channel_url": "https://www.youtube.com/watch?v=RoHEZmHZxzM",
+      "dna": {
+        "display_name": "Dinesh Karthik & Virat Kohli",
+        "acting_style": "Authentic, high-stakes professional camaraderie characterized by mutual respect, deep emotional vulnerability, and intense focus.",
+        "speaking_style": "Articulate, conversational English with a professional sports-analyst cadence, marked by reflective pauses and high-intensity storytelling.",
+        "catchphrases": [
+          "I want us to go for the win",
+          "Even if we lose",
+          "The mindset",
+          "Pressure situation",
+          "Looking back",
+          "The turning point",
+          "Honestly speaking"
+        ],
+        "top_viral_formats": [
+          "High-stakes career retrospectives",
+          "Intimate peer-to-peer athlete interviews",
+          "Behind-the-scenes locker room mentality"
+        ],
+        "hook_formulas": [
+          "Start with a high-stakes emotional question about failure",
+          "Begin with a direct quote about winning vs losing",
+          "Jump straight into a controversial or high-pressure career moment"
+        ],
+        "avoid_patterns": [
+          "Long, slow-paced introductions or generic pleasantries that lack immediate emotional stakes"
+        ],
+        "ideal_profile": "sports",
+        "ideal_layout": "podcast_cut",
+        "focus": "viral",
+        "best_clip_len_s": 32,
+        "pre_s": 14,
+        "post_s": 14,
+        "tighten": false,
+        "summary_one_liner": "Focus on high-intensity emotional revelations and career-defining mindset shifts between elite athletes to maximize engagement.",
+        "channel_url": "https://www.youtube.com/watch?v=RoHEZmHZxzM",
+        "avg_views": 4527103,
+        "median_views": 4527103,
+        "max_views": 4527103,
+        "total_sampled": 1,
+        "top_performing_titles": [
+          "\"Even if we lose, I want us to go for the win!\" | Dinesh Karthik meets Virat Kohli | Full interview"
+        ],
+        "viral_outliers": [
+          {
+            "title": "\"Even if we lose, I want us to go for the win!\" | Dinesh Karthik meets Virat Kohli | Full interview",
+            "url": "https://www.youtube.com/watch?v=RoHEZmHZxzM",
+            "view_count": 4527103,
+            "duration": 2312.0,
+            "is_short": false,
+            "outlier_ratio": 1.0
+          }
+        ],
+        "ai_status": "gemini_ok:gemini-3.1-flash-lite",
+        "updated_at": "2026-11-28T23:29:12",
+        "updated_epoch": 1795888752.2976825
+      }
+    }
+  }
+}

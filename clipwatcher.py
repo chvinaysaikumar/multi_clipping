@@ -1015,6 +1015,18 @@ CAM_PRESETS = {
     "mid-right": (0.77, 0.40, 0.22, 0.26),
 }
 
+ALL_LAYOUTS = [
+    "crop", "split", "basecam", "half", "duo_split",
+    "circle_cam", "podcast", "podcast_cut", "blur", "fit",
+]
+LAYOUT_CHOICES = ALL_LAYOUTS + ["podcast-split"]
+SAFE_ZONE_MARGINS = {
+    "none": {"top": 0.05, "bottom": 0.17, "right": 0.04, "cam_y_bot": 0.19},
+    "tiktok": {"top": 0.11, "bottom": 0.25, "right": 0.16, "cam_y_bot": 0.27},
+    "reels": {"top": 0.10, "bottom": 0.24, "right": 0.13, "cam_y_bot": 0.26},
+    "shorts": {"top": 0.09, "bottom": 0.22, "right": 0.14, "cam_y_bot": 0.24},
+}
+
 
 def parse_cam(text: str) -> tuple:
     """'x,y,w,h' as fractions of the stream frame, or a preset name ('mid-left', 'bottom-right', etc.)."""
@@ -1086,7 +1098,14 @@ def cam_from_faces(dets, W: int, H: int, share: float = 0.36):
 
 
 def detect_cam(path: Path, start: float, length: float, share: float = 0.36, n: int = 10):
-    """Find the face cam by looking for a face that stays in the same place. Returns (cam, hits) or None."""
+    """Find the face cam (including 2-person corner cams + border snap). Returns (cam, hits) or None."""
+    try:
+        import framing_engine
+        info = framing_engine.detect_webcam_and_dual(path, start, length, share)
+        if info and info.get("cam"):
+            return info["cam"], info.get("hits", 2)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         import cv2
         import numpy as np
@@ -1124,12 +1143,26 @@ def resolve_cam(a, path: Path, start: float, length: float) -> str:
     if a.cam != "auto":
         return a.cam
     got = getattr(a, "cam_resolved", None)
-    if got:
+    if got and (getattr(a, "layout", "") != "duo_split" or (getattr(a, "_cam_info", None) or {}).get("cam2") or (getattr(a, "_cam_info", None) or {}).get("is_duo_cam")):
         return got
     tries = getattr(a, "cam_tries", 0)
     if tries >= 3:
-        return CAM_DEFAULT
+        return got or CAM_DEFAULT
     a.cam_tries = tries + 1
+    try:
+        import framing_engine
+        info = framing_engine.detect_webcam_and_dual(path, start, length, a.cam_share)
+        if info and info.get("cam"):
+            a._cam_info = info
+            resolved = ",".join(str(v) for v in info["cam"])
+            # For duo_split streams, keep searching until both cams are locked (or mirror cleanly on last try)
+            if getattr(a, "layout", "") != "duo_split" or info.get("cam2") or info.get("is_duo_cam") or a.cam_tries >= 3:
+                a.cam_resolved = resolved
+            duo_txt = f" (dual streamer {info.get('duo_mode', 'cam')})" if info.get("is_duo_cam") else ""
+            log(f"face cam found automatically{duo_txt}: --cam {resolved} (seen in {info.get('hits', 2)} frames)")
+            return resolved
+    except Exception:  # noqa: BLE001
+        pass
     found = detect_cam(path, start, length, a.cam_share)
     if found:
         cam, hits = found
@@ -1138,33 +1171,159 @@ def resolve_cam(a, path: Path, start: float, length: float) -> str:
         return a.cam_resolved
     if a.cam_tries >= 3:
         log(f"no face cam found - using the default box {CAM_DEFAULT} (set --cam x,y,w,h if it is wrong)")
-    return CAM_DEFAULT
+    return got or CAM_DEFAULT
 
 
 def split_cfg(a) -> dict:
     txt = getattr(a, "cam_resolved", None) or (CAM_DEFAULT if a.cam == "auto" else a.cam)
-    return {"cam": parse_cam(txt), "share": a.cam_share, "game_x": a.game_x}
+    info = getattr(a, "_cam_info", None) or {}
+    return {
+        "cam": parse_cam(txt),
+        "cam2": info.get("cam2"),
+        "share": a.cam_share,
+        "game_x": a.game_x,
+        "safe_zone": getattr(a, "safe_zone", "none"),
+        "speaker1": info.get("speaker1", 0.25),
+        "speaker2": info.get("speaker2", 0.75),
+        "is_duo_cam": bool(info.get("is_duo_cam", False)),
+    }
 
 
-def video_filter_args(layout: str, out_h: int, split: dict | None = None) -> list[str]:
-    """ffmpeg args that turn 16:9 into 9:16."""
+def video_filter_args(
+    layout: str,
+    out_h: int,
+    split: dict | None = None,
+    dynamic_vf: str | None = None,
+    safe_zone: str = "none",
+) -> list[str]:
+    """ffmpeg args that turn 16:9 into 9:16 across all 10 Studio layouts."""
     out_h = out_h or 0
-    if layout == "split":
-        # face cam on top, gameplay below (the layout most shorts use)
+    sz_key = (split or {}).get("safe_zone") or safe_zone or "none"
+    sz = SAFE_ZONE_MARGINS.get(sz_key, SAFE_ZONE_MARGINS["none"])
+
+    if layout in ("split", "half"):
         cfg = split or {"cam": (0.0, 0.43, 0.2, 0.205), "share": 0.36, "game_x": 0.5}
         h = out_h or 1920
         w = int(h * 9 / 16) // 2 * 2
-        ch = int(h * cfg["share"]) // 2 * 2
+        share = 0.50 if layout == "half" else cfg["share"]
+        ch = int(h * share) // 2 * 2
         gh = h - ch
         cx, cy, cw, cah = cfg["cam"]
-        fc = (f"[0:v]split=2[a][b];"
-              f"[a]crop=w='trunc(iw*{cw}/2)*2':h='trunc(ih*{cah}/2)*2':x='iw*{cx}':y='ih*{cy}',"
-              f"scale={w}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{ch},"
-              f"unsharp=5:5:0.8:5:5:0.3[top];"
-              f"[b]crop=w='min(iw,trunc(ih*{w}/{gh}/2)*2)':h=ih:x='max(0,min(iw-ow,iw*{cfg['game_x']}-ow/2))':y=0,"
-              f"scale={w}:{gh}:flags=lanczos,unsharp=5:5:0.6:5:5:0.2[bot];"
-              f"[top][bot]vstack=inputs=2,setsar=1[v]")
+        fc = (
+            f"[0:v]split=2[a][b];"
+            f"[a]crop=w='trunc(iw*{cw}/2)*2':h='trunc(ih*{cah}/2)*2':x='iw*{cx}':y='ih*{cy}',"
+            f"scale={w}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{ch},"
+            f"unsharp=5:5:0.8:5:5:0.3[top];"
+            f"[b]crop=w='min(iw,trunc(ih*{w}/{gh}/2)*2)':h=ih:x='max(0,min(iw-ow,iw*{cfg['game_x']}-ow/2))':y=0,"
+            f"scale={w}:{gh}:flags=lanczos,unsharp=5:5:0.6:5:5:0.2[bot];"
+            f"[top][bot]vstack=inputs=2,format=yuv420p,setsar=1[v]"
+        )
         return ["-filter_complex", fc, "-map", "[v]", "-map", "0:a?"]
+
+    if layout == "duo_split":
+        cfg = split or {"cam": (0.0, 0.50, 0.38, 0.50), "share": 0.38, "game_x": 0.5, "speaker1": 0.25, "speaker2": 0.75}
+        h = out_h or 1920
+        w = int(h * 9 / 16) // 2 * 2
+        hw = (w // 2) // 2 * 2
+        ch = int(h * min(0.42, max(0.32, cfg.get("share", 0.38)))) // 2 * 2
+        gh = h - ch
+        cx, cy, cw, cah = cfg["cam"]
+        cam2 = cfg.get("cam2")
+        if isinstance(cam2, (list, tuple)) and len(cam2) == 4:
+            c1x, c1y, cw1, ch1 = cx, cy, cw, cah
+            c2x, c2y, cw2, ch2 = (float(v) for v in cam2)
+            # Keep opposite-edge webcams tight so portrait rescale centers cleanly on each streamer face
+            if c1x < 0.08 and cw1 > 0.20:
+                cw1 = 0.165
+            if c2x + cw2 > 0.92 and cw2 > 0.20:
+                c2x = max(0.78, 1.0 - 0.165)
+                cw2 = 0.165
+        elif cfg.get("is_duo_cam") or cw >= 0.26:
+            c1x, c2x = cx, cx + cw * 0.5
+            cw1 = cw2 = cw * 0.52
+            c1y, c2y, ch1 = cy, cy, cah
+            ch2 = cah
+        else:
+            cam_cx = cx + cw / 2.0
+            mir_w = max(0.13, min(0.24, cw))
+            mir_h = max(0.18, min(0.32, cah * 1.08))
+            mir_y = max(0.0, min(1.0 - mir_h, cy - 0.015))
+            if cam_cx > 0.52:
+                # Primary cam detected on RIGHT edge (e.g., IShowSpeed) -> mirror co-streamer from LEFT edge
+                c1x, c1y, cw1, ch1 = 0.0, mir_y, mir_w, mir_h
+                c2x, c2y, cw2, ch2 = cx, cy, cw, cah
+            elif cam_cx < 0.48:
+                # Primary cam detected on LEFT edge (e.g., Kai Cenat) -> mirror co-streamer from RIGHT edge
+                c1x, c1y, cw1, ch1 = cx, cy, cw, cah
+                c2x, c2y, cw2, ch2 = max(0.0, 1.0 - mir_w), mir_y, mir_w, mir_h
+            else:
+                s1 = float(cfg.get("speaker1", 0.25))
+                s2 = float(cfg.get("speaker2", 0.75))
+                if abs(s2 - s1) < 0.35:
+                    s1, s2 = 0.14, 0.86
+                elif s1 > s2:
+                    s1, s2 = s2, s1
+                cw1 = cw2 = 0.22
+                ch1 = ch2 = 0.42
+                c1x, c2x = max(0.0, min(1.0 - cw1, s1 - cw1 / 2)), max(0.0, min(1.0 - cw2, s2 - cw2 / 2))
+                c1y, c2y = 0.22, 0.22
+        lcrop_x = "(iw-ow)*0.08" if c1x < 0.04 else "(iw-ow)/2"
+        rcrop_x = "(iw-ow)*0.92" if (c2x + cw2 > 0.96 and not isinstance(cam2, (list, tuple))) else "(iw-ow)/2"
+        fc = (
+            f"[0:v]split=3[c1][c2][gm];"
+            f"[c1]crop=w='trunc(iw*{cw1:.3f}/2)*2':h='trunc(ih*{ch1:.3f}/2)*2':x='iw*{c1x:.3f}':y='ih*{c1y:.3f}',"
+            f"scale={hw}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,crop={hw}:{ch}:x='{lcrop_x}':y='(ih-oh)/2'[lcam];"
+            f"[c2]crop=w='trunc(iw*{cw2:.3f}/2)*2':h='trunc(ih*{ch2:.3f}/2)*2':x='iw*{c2x:.3f}':y='ih*{c2y:.3f}',"
+            f"scale={w - hw}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,crop={w - hw}:{ch}:x='{rcrop_x}':y='(ih-oh)/2'[rcam];"
+            f"[lcam][rcam]hstack=inputs=2[top];"
+            f"[gm]crop=w='min(iw,trunc(ih*{w}/{gh}/2)*2)':h=ih:x='max(0,min(iw-ow,iw*{cfg['game_x']}-ow/2))':y=0,"
+            f"scale={w}:{gh}:flags=lanczos,unsharp=5:5:0.6:5:5:0.2[bot];"
+            f"[top][bot]vstack=inputs=2,format=yuv420p,setsar=1[v]"
+        )
+        return ["-filter_complex", fc, "-map", "[v]", "-map", "0:a?"]
+
+    if layout == "basecam":
+        cfg = split or {"cam": (0.0, 0.43, 0.22, 0.26), "game_x": 0.5}
+        h = out_h or 1920
+        w = int(h * 9 / 16) // 2 * 2
+        cx, cy, cw, cah = cfg["cam"]
+        card_w = int(w * 0.42) // 2 * 2
+        card_h = int(card_w * 0.72) // 2 * 2
+        pad_x = int(w * 0.04)
+        pad_y = int(h * (1.0 - sz["cam_y_bot"])) - card_h
+        fc = (
+            f"[0:v]split=2[bg][fg];"
+            f"[bg]crop=w='min(iw,trunc(ih*{w}/{h}/2)*2)':h=ih:x='max(0,min(iw-ow,iw*{cfg['game_x']}-ow/2))':y=0,"
+            f"scale={w}:{h}:flags=lanczos[base];"
+            f"[fg]crop=w='trunc(iw*{cw}/2)*2':h='trunc(ih*{cah}/2)*2':x='iw*{cx}':y='ih*{cy}',"
+            f"scale={card_w}:{card_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={card_w}:{card_h},"
+            f"pad={card_w + 8}:{card_h + 8}:4:4:color=0x00E5FF[card];"
+            f"[base][card]overlay={pad_x}:{max(40, pad_y)},format=yuv420p,setsar=1[v]"
+        )
+        return ["-filter_complex", fc, "-map", "[v]", "-map", "0:a?"]
+
+    if layout == "circle_cam":
+        cfg = split or {"cam": (0.0, 0.43, 0.22, 0.26), "game_x": 0.5}
+        h = out_h or 1920
+        w = int(h * 9 / 16) // 2 * 2
+        cx, cy, cw, cah = cfg["cam"]
+        cs = int(w * 0.34) // 2 * 2
+        ox = int(w * (0.05 if sz_key != "none" else 0.05))
+        oy = int(h * max(sz["top"] + 0.03, 0.08))
+        fc = (
+            f"[0:v]split=2[bg][fg];"
+            f"[fg]crop=w='trunc(iw*{cw}/2)*2':h='trunc(ih*{cah}/2)*2':x='iw*{cx}':y='ih*{cy}',"
+            f"scale={cs}:{cs}:force_original_aspect_ratio=increase:flags=lanczos,crop={cs}:{cs},"
+            f"format=yuva420p[fg0];"
+            f"color=black:s={cs}x{cs}:d=1:r=1,format=gray,"
+            f"geq=lum='255*lte((X-W/2)^2+(Y-H/2)^2,(W/2-3)^2)',loop=loop=-1:size=1:start=0[mask];"
+            f"[fg0][mask]alphamerge[circ];"
+            f"[bg]crop=w='min(iw,trunc(ih*{w}/{h}/2)*2)':h=ih:x='max(0,min(iw-ow,iw*{cfg['game_x']}-ow/2))':y=0,"
+            f"scale={w}:{h}:flags=lanczos[base];"
+            f"[base][circ]overlay={ox}:{oy}:shortest=1,format=yuv420p,setsar=1[v]"
+        )
+        return ["-filter_complex", fc, "-map", "[v]", "-map", "0:a?"]
+
     if layout in ("podcast", "podcast-split"):
         h = out_h or 1920
         w = int(h * 9 / 16) // 2 * 2
@@ -1172,23 +1331,38 @@ def video_filter_args(layout: str, out_h: int, split: dict | None = None) -> lis
         cfg = split or {"speaker1": 0.25, "speaker2": 0.75}
         x1_norm = cfg.get("speaker1", 0.25)
         x2_norm = cfg.get("speaker2", 0.75)
-        fc = (f"[0:v]split=2[cam1][cam2];"
-              f"[cam1]crop=w='min(iw,trunc(ih*0.95*{w}/{half_h}/2)*2)':h='trunc(ih*0.95/2)*2':"
-              f"x='max(0,min(iw-ow,trunc((iw*{x1_norm}-ow/2)/2)*2))':y='max(0,trunc((ih*0.05)/2)*2)',"
-              f"scale={w}:{half_h}:flags=lanczos,unsharp=5:5:0.5:5:5:0.0[top];"
-              f"[cam2]crop=w='min(iw,trunc(ih*0.95*{w}/{half_h}/2)*2)':h='trunc(ih*0.95/2)*2':"
-              f"x='max(0,min(iw-ow,trunc((iw*{x2_norm}-ow/2)/2)*2))':y='max(0,trunc((ih*0.05)/2)*2)',"
-              f"scale={w}:{half_h}:flags=lanczos,unsharp=5:5:0.5:5:5:0.0[bot];"
-              f"[top][bot]vstack=inputs=2,format=yuv420p,setsar=1[v]")
+        fc = (
+            f"[0:v]split=2[cam1][cam2];"
+            f"[cam1]crop=w='min(iw,trunc(ih*0.95*{w}/{half_h}/2)*2)':h='trunc(ih*0.95/2)*2':"
+            f"x='max(0,min(iw-ow,trunc((iw*{x1_norm}-ow/2)/2)*2))':y='max(0,trunc((ih*0.05)/2)*2)',"
+            f"scale={w}:{half_h}:flags=lanczos,unsharp=5:5:0.5:5:5:0.0[top];"
+            f"[cam2]crop=w='min(iw,trunc(ih*0.95*{w}/{half_h}/2)*2)':h='trunc(ih*0.95/2)*2':"
+            f"x='max(0,min(iw-ow,trunc((iw*{x2_norm}-ow/2)/2)*2))':y='max(0,trunc((ih*0.05)/2)*2)',"
+            f"scale={w}:{half_h}:flags=lanczos,unsharp=5:5:0.5:5:5:0.0[bot];"
+            f"[top][bot]vstack=inputs=2,format=yuv420p,setsar=1[v]"
+        )
         return ["-filter_complex", fc, "-map", "[v]", "-map", "0:a?"]
+
     if layout == "blur":
         h = out_h or 1920
         w = int(h * 9 / 16) // 2 * 2
-        fc = (f"[0:v]split=2[a][b];"
-              f"[a]scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},boxblur=25:5[bg];"
-              f"[b]scale={w}:-2:flags=lanczos[fg];"
-              f"[bg][fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p,setsar=1[v]")
+        fc = (
+            f"[0:v]split=2[a][b];"
+            f"[a]scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},boxblur=25:5[bg];"
+            f"[b]scale={w}:-2:flags=lanczos[fg];"
+            f"[bg][fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p,setsar=1[v]"
+        )
         return ["-filter_complex", fc, "-map", "[v]", "-map", "0:a?"]
+
+    if layout == "fit":
+        h = out_h or 1920
+        w = int(h * 9 / 16) // 2 * 2
+        vf = f"scale={w}:-2:flags=lanczos,pad={w}:{h}:0:(oh-ih)/2:color=0x0B0E17,format=yuv420p,setsar=1"
+        return ["-vf", vf]
+
+    if dynamic_vf:
+        return ["-vf", dynamic_vf]
+
     vf = "crop=trunc(ih*9/16/2)*2:ih"
     if out_h:
         vf += f",scale={int(out_h * 9 / 16) // 2 * 2}:{out_h}:flags=lanczos,unsharp=5:5:0.5:5:5:0.0"
@@ -1243,33 +1417,414 @@ def audio_filter(av_offset_ms: int = 0, normalize: bool = False) -> str:
     return ",".join(parts)
 
 
+def _append_placebo_shader(vargs: list[str], w_out: int, h_out: int, content_hint: str) -> tuple[list[str], bool]:
+    """Upgrade the base vertical composite stream with GPU neural shaders (FSRCNNX/ArtCNN + CAS)."""
+    try:
+        import enhancer_engine
+        _, frag = enhancer_engine.build_placebo_scale_filter(w_out, h_out, enhance="shader", content_hint=content_hint)
+    except Exception:
+        return vargs, False
+    if not frag or "libplacebo" not in frag:
+        return vargs, False
+    out = list(vargs)
+    tail = f"{frag},format=yuv420p,setsar=1"
+    if out[0] == "-filter_complex" and "[v]" in out[1]:
+        k = out[1].rindex("[v]")
+        out[1] = out[1][:k] + f"[v_sh];[v_sh]{tail}[v]"
+    elif out[0] == "-vf":
+        out[1] = out[1] + f",{tail}"
+    return out, True
+
+
+def run_ffmpeg_progress(cmd: list[str], total_s: float, cwd: Path | None = None,
+                        progress_cb=None, cancel_ev=None) -> tuple[bool, str]:
+    """Execute FFmpeg while unbuffered-streaming -progress pipe:1 and draining stderr cleanly."""
+    if progress_cb is None and cancel_ev is None:
+        return run_ffmpeg(cmd, cwd=cwd)
+    p_cmd = [cmd[0], "-progress", "pipe:1", "-nostats"] + cmd[1:]
+    best_pct = [0]
+
+    def _on_line(ln: str) -> None:
+        if ln.startswith("out_time_us=") and progress_cb is not None:
+            try:
+                us = int(ln.split("=", 1)[1].strip())
+                if us < 0:
+                    return
+                pct = min(98, max(8, int(98 * (us / 1_000_000.0) / max(total_s, 0.5))))
+                if pct > best_pct[0]:
+                    best_pct[0] = pct
+                    progress_cb("shader", pct, f"Neural 4K GPU rendering ({pct}%)")
+            except ValueError:
+                pass
+
+    try:
+        import enhancer_engine
+        rc, err = enhancer_engine.run_process_live(
+            p_cmd, cwd=cwd, stdout_line_cb=_on_line,
+            cancel_ev=cancel_ev, stall_timeout_s=300.0,
+        )
+        err_ln = (err or "").strip().splitlines()
+        return rc == 0, (err_ln[-1] if err_ln else ("Cancelled" if rc == -99 else ""))
+    except Exception:
+        # Minimal deadlock-free fallback if enhancer_engine unavailable
+        proc = subprocess.Popen(p_cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        err_q: collections.deque[str] = collections.deque(maxlen=40)
+
+        def _drain_err() -> None:
+            if proc.stderr:
+                for raw in iter(proc.stderr.readline, b""):
+                    err_q.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+
+        te = threading.Thread(target=_drain_err, daemon=True)
+        te.start()
+        if proc.stdout:
+            for raw in iter(proc.stdout.readline, b""):
+                if cancel_ev is not None and cancel_ev.is_set():
+                    proc.terminate()
+                    break
+                _on_line(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+        proc.wait()
+        te.join(timeout=2.0)
+        if cancel_ev is not None and cancel_ev.is_set():
+            return False, "Cancelled"
+        return proc.returncode == 0, (err_q[-1] if err_q else "")
+
+
+def _build_podcast_cut_filters(
+    video_path: Path,
+    start_s: float,
+    length_s: float,
+    out_w: int,
+    out_h: int,
+    reaction_zoom: bool = False,
+    peak_rel_s: float | None = None,
+    enh_mode: str = "shader",
+    hint_str: str = "",
+    speech_turns: list[float] | None = None,
+) -> tuple[str | None, str | None]:
+    """Shared filter builder for active-speaker switching (returns dynamic_vf, pre_crop_vf)."""
+    try:
+        import framing_engine
+    except Exception:
+        return None, None
+    pre_crop_vf = None
+    if enh_mode in ("ai", "ai_max"):
+        pre_crop_vf = framing_engine.build_pre_upscale_podcast_cut_filter(
+            video_path, start_s, length_s, speech_turns=speech_turns,
+        )
+    dynamic_vf = framing_engine.build_podcast_cut_filter(
+        video_path, start_s, length_s, out_w, out_h,
+        reaction_zoom=reaction_zoom,
+        peak_rel_s=peak_rel_s,
+        enhance="shader" if enh_mode in ("shader", "ai", "ai_max") else enh_mode,
+        content_hint=hint_str,
+        speech_turns=speech_turns,
+    )
+    return dynamic_vf, pre_crop_vf
+
+
 def cut_vertical(src: Path, start: float, length: float, dst: Path, layout: str,
                  out_h: int, crf: int, preset: str, split: dict | None = None,
                  ass: Path | None = None, av_offset_ms: int = 0, normalize: bool = False,
-                 progress_bar: bool = True) -> tuple[bool, str]:
-    """One ffmpeg pass: cut + crop/layout + title/captions + progress bar + encode. No second encode, so no extra blur."""
-    vargs = video_filter_args(layout, out_h, split)
+                 progress_bar: bool = True, dynamic_vf: str | None = None,
+                 safe_zone: str = "none", enhance: str = "off",
+                 content_hint: str = "", pre_crop_vf: str | None = None,
+                 progress_cb=None, cancel_ev=None) -> tuple[bool, str]:
+    """One ffmpeg pass: cut + crop/layout + neural enhance + title/captions + progress bar + encode."""
+    h_out = out_h or 1920
+    w_out = int(h_out * 9 / 16) // 2 * 2
+    enh_low = (enhance or "off").lower()
+    if enh_low in ("ai", "ai_max"):
+        try:
+            import enhancer_engine
+            if enhancer_engine.realesrgan_available():
+                if layout in ("crop", "podcast_cut"):
+                    pre_vf = pre_crop_vf or "crop=trunc(ih*9/16/2)*2:ih:(iw-trunc(ih*9/16/2)*2)/2:0"
+                    pre_fc = None
+                    ai_scale = None
+                else:
+                    # Composite layout (duo_split, split, podcast, etc.): 960 -> 4x = exact 2160x3840 4K with 4x fewer tiles
+                    pre_h = 960 if (h_out >= 3840 or enh_low == "ai_max") else 1280
+                    ai_scale = 4 if pre_h == 960 else 2
+                    pre_vargs = video_filter_args(layout, pre_h, split, dynamic_vf=dynamic_vf, safe_zone=safe_zone)
+                    pre_fc = pre_vargs[1] if pre_vargs[0] == "-filter_complex" else None
+                    pre_vf = pre_vargs[1] if pre_vargs[0] == "-vf" else None
+                ok_ai, err_ai = enhancer_engine.enhance_video_realesrgan(
+                    src, dst, start_s=start, length_s=length, pre_vf=pre_vf, pre_fc=pre_fc,
+                    target_w=w_out, target_h=h_out,
+                    model=("ai_max" if enh_low == "ai_max" else (content_hint or "auto")),
+                    scale_factor=ai_scale,
+                    ass_path=ass, progress_bar=progress_bar,
+                    av_offset_ms=av_offset_ms, normalize=normalize,
+                    progress_cb=progress_cb, cancel_ev=cancel_ev,
+                )
+                if ok_ai or (cancel_ev is not None and cancel_ev.is_set()):
+                    return ok_ai, err_ai
+                log(f"enhancer: Real-ESRGAN fallback to shader pass ({err_ai[:80]})")
+        except Exception:
+            pass
+
+    use_shader_up = (enh_low in ("shader", "ai", "ai_max") and layout not in ("crop", "podcast_cut") and h_out >= 2560)
+    if use_shader_up:
+        base_args = video_filter_args(layout, min(1920, h_out), split, dynamic_vf=dynamic_vf, safe_zone=safe_zone)
+        vargs, applied = _append_placebo_shader(base_args, w_out, h_out, content_hint)
+        if not applied:
+            vargs = video_filter_args(layout, out_h, split, dynamic_vf=dynamic_vf, safe_zone=safe_zone)
+    else:
+        vargs = video_filter_args(layout, out_h, split, dynamic_vf=dynamic_vf, safe_zone=safe_zone)
+    if h_out >= 3800:
+        try:
+            import enhancer_engine
+            vargs = enhancer_engine.cap_4k_filter_fps(vargs, Path(src), h_out)
+        except Exception:
+            pass
     if progress_bar:
         vargs = with_progress_bar(vargs, length, out_h)
     if ass is not None:
         vargs = with_subtitles(vargs, ass.name)
     try:
         import viral_engine
-        enc, enc_args = viral_engine.detect_gpu_encoder()
+        enc, enc_args = viral_engine.encoder_args_for_height(h_out)
     except Exception:
         enc, enc_args = "libx264", ["-preset", preset, "-crf", str(crf)]
+    hw_args: list[str] = []
+    if len(vargs) >= 2 and ("libplacebo" in vargs[1] or "hwupload" in vargs[1]):
+        try:
+            import enhancer_engine
+            vk_i = enhancer_engine.detect_vulkan_gpu_index()
+            hw_args = ["-init_hw_device", f"vulkan=vk:{vk_i}", "-filter_hw_device", "vk"]
+        except Exception:
+            hw_args = []
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts",
+           *hw_args,
            "-ss", f"{start:.3f}", "-i", str(Path(src).resolve()), "-t", f"{length:.3f}",
            *vargs, "-af", audio_filter(av_offset_ms, normalize),
            "-c:v", enc, *enc_args, "-pix_fmt", "yuv420p",
            "-profile:v", "high", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(Path(dst).resolve())]
-    return run_ffmpeg(cmd, cwd=ass.parent if ass is not None else None)
+    ok, err = run_ffmpeg_progress(cmd, length, cwd=ass.parent if ass is not None else None, progress_cb=progress_cb, cancel_ev=cancel_ev)
+    if ok and progress_cb is not None:
+        progress_cb("done", 100, "4K ready!")
+    return ok, err
 
 
 def cut_wide(src: Path, start: float, length: float, dst: Path) -> tuple[bool, str]:
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
            "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{length:.3f}", "-c", "copy", str(dst)]
     return run_ffmpeg(cmd)
+
+
+def detect_silence_intervals(
+    src: Path,
+    start: float,
+    length: float,
+    noise_db: float = -32.0,
+    min_dur: float = 0.55,
+) -> list[tuple[float, float]]:
+    """Run fast FFmpeg silencedetect on audio only; returns [(s_rel, e_rel), ...] inside [0, length]."""
+    cmd = [
+        "ffmpeg", "-hide_banner", "-nostats", "-ss", f"{max(0.0, start):.3f}",
+        "-t", f"{max(0.5, length):.3f}", "-i", str(src),
+        "-vn", "-af", f"silencedetect=n={noise_db}dB:d={min_dur:.2f}",
+        "-f", "null", "-",
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        txt = (r.stderr or "") + "\n" + (r.stdout or "")
+    except Exception:
+        return []
+    out: list[tuple[float, float]] = []
+    cur_start: float | None = None
+    for line in txt.splitlines():
+        ms = re.search(r"silence_start:\s*([0-9.]+)", line)
+        if ms:
+            cur_start = float(ms.group(1))
+            continue
+        me = re.search(r"silence_end:\s*([0-9.]+)", line)
+        if me and cur_start is not None:
+            s0 = max(0.0, cur_start)
+            e0 = min(length, float(me.group(1)))
+            if e0 > s0 + 0.15:
+                out.append((round(s0, 3), round(e0, 3)))
+            cur_start = None
+    if cur_start is not None and length - cur_start > min_dur:
+        out.append((round(cur_start, 3), round(length, 3)))
+    return out
+
+
+def keep_intervals_from_silences(
+    length: float,
+    silences: list[tuple[float, float]],
+    breath: float = 0.14,
+) -> list[tuple[float, float]]:
+    """Invert silence gaps into tight speech ranges preserving natural breath margins."""
+    if not silences or length <= 3.0:
+        return [(0.0, length)]
+    raw_keeps: list[tuple[float, float]] = []
+    cursor = 0.0
+    for s0, e0 in sorted(silences):
+        cut_a = min(length, s0 + breath)
+        cut_b = max(0.0, e0 - breath)
+        if cut_b - cut_a < 0.25:
+            continue
+        if cut_a > cursor + 0.05:
+            raw_keeps.append((cursor, cut_a))
+        cursor = max(cursor, cut_b)
+    if length - cursor > 0.05:
+        raw_keeps.append((cursor, length))
+    if not raw_keeps:
+        return [(0.0, length)]
+    # Merge adjacent keeps separated by < 0.14s
+    merged: list[tuple[float, float]] = [raw_keeps[0]]
+    for a, b in raw_keeps[1:]:
+        if a - merged[-1][1] < 0.14:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    kept_dur = sum(b - a for a, b in merged)
+    if kept_dur >= length * 0.94 or kept_dur < 3.0:
+        return [(0.0, length)]
+    return [(round(a, 3), round(b, 3)) for a, b in merged]
+
+
+def remap_time_in_ranges(t_rel: float, keep_ranges: list[tuple[float, float]]) -> float:
+    """Map an uncompacted clip-relative timestamp to the tightened timeline."""
+    acc = 0.0
+    for a, b in keep_ranges:
+        if t_rel <= a:
+            return round(acc, 3)
+        if t_rel <= b:
+            return round(acc + (t_rel - a), 3)
+        acc += (b - a)
+    return round(acc, 3)
+
+
+def remap_captions_for_tighten(cues, wc, keep_ranges: list[tuple[float, float]]):
+    """Shift line cues and word-level karaoke timings into tightened clip time."""
+    if len(keep_ranges) <= 1 and keep_ranges == [(0.0, keep_ranges[0][1])]:
+        return cues, wc
+    new_cues = []
+    for st, en, txt in (cues or []):
+        nst = remap_time_in_ranges(st, keep_ranges)
+        nen = remap_time_in_ranges(en, keep_ranges)
+        if nen - nst >= 0.08:
+            new_cues.append((nst, nen, txt))
+    new_wc = None
+    if wc is not None:
+        new_wc = []
+        for st, en, words in wc:
+            w2 = []
+            for ws, we, wt in words:
+                nws = remap_time_in_ranges(ws, keep_ranges)
+                nwe = remap_time_in_ranges(we, keep_ranges)
+                if nwe - nws >= 0.05:
+                    w2.append((nws, nwe, wt))
+            if w2:
+                new_wc.append((w2[0][0], w2[-1][1], w2))
+    return new_cues, new_wc
+
+
+def build_tightened_source(
+    src: Path,
+    start: float,
+    keep_ranges: list[tuple[float, float]],
+    tmp_out: Path,
+) -> tuple[bool, float]:
+    """Create a tight jump-cut 16:9 intermediate clip preserving frame/audio sync."""
+    if len(keep_ranges) <= 1 and keep_ranges[0][0] <= 0.05:
+        return False, sum(b - a for a, b in keep_ranges)
+    n = len(keep_ranges)
+    # Cap segments to avoid oversized filtergraphs
+    ranges = keep_ranges[:18]
+    n = len(ranges)
+    v_splits = "".join(f"[v{i}]" for i in range(n))
+    a_splits = "".join(f"[a{i}]" for i in range(n))
+    chains = [f"[0:v]split={n}{v_splits};[0:a]asplit={n}{a_splits}"]
+    cat_inputs = []
+    for i, (a0, b0) in enumerate(ranges):
+        chains.append(f"[v{i}]trim=start={a0:.3f}:end={b0:.3f},setpts=PTS-STARTPTS[vt{i}]")
+        chains.append(f"[a{i}]atrim=start={a0:.3f}:end={b0:.3f},asetpts=PTS-STARTPTS[at{i}]")
+        cat_inputs.append(f"[vt{i}][at{i}]")
+    chains.append(f"{''.join(cat_inputs)}concat=n={n}:v=1:a=1[v][a]")
+    try:
+        import viral_engine
+        enc, enc_args = viral_engine.detect_gpu_encoder()
+    except Exception:
+        enc, enc_args = "libx264", ["-preset", "veryfast", "-crf", "16"]
+    span = max(b for _, b in ranges) + 0.5
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-ss", f"{max(0.0, start):.3f}", "-t", f"{span:.3f}", "-i", str(src),
+        "-filter_complex", ";".join(chains), "-map", "[v]", "-map", "[a]",
+        "-c:v", enc, *enc_args, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", str(tmp_out),
+    ]
+    ok, _ = run_ffmpeg(cmd)
+    new_len = sum(b - a for a, b in ranges)
+    return bool(ok and tmp_out.exists() and tmp_out.stat().st_size > 1000), round(new_len, 3)
+
+
+def assemble_longform_reel(
+    a,
+    src_video: Path,
+    entries: list[dict],
+) -> Path | None:
+    """
+    Assemble the session's top highlights into a 16:9 longform compilation video
+    with YouTube chapter markers saved alongside it.
+    """
+    valid = [e for e in entries if e.get("raw_end_s", 0) > e.get("raw_start_s", 0)]
+    if len(valid) < 2:
+        return None
+    valid.sort(key=lambda e: float(e.get("raw_start_s", 0)))
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    base = f"{getattr(a, 'channel', 'video')}_{stamp}_LONGFORM"
+    out_mp4 = a.clip_dir / f"{base}.mp4"
+    chapters_txt = info_dir(out_mp4) / f"{base}_chapters.txt"
+
+    try:
+        import viral_engine
+        enc, enc_args = viral_engine.detect_gpu_encoder()
+    except Exception:
+        enc, enc_args = "libx264", ["-preset", "fast", "-crf", "18"]
+
+    with tempfile.TemporaryDirectory() as d:
+        parts: list[Path] = []
+        chap_lines: list[str] = []
+        cur_t = 0.0
+        for i, ent in enumerate(valid[:15]):
+            s0 = float(ent["raw_start_s"])
+            dur_i = max(2.0, float(ent["raw_end_s"]) - s0)
+            seg_mp4 = Path(d) / f"seg_{i:02d}.mp4"
+            cmd = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", f"{s0:.3f}", "-t", f"{dur_i:.3f}", "-i", str(src_video),
+                "-c:v", enc, *enc_args, "-pix_fmt", "yuv420p",
+                "-af", audio_filter(getattr(a, "av_offset", 0), True),
+                "-c:a", "aac", "-b:a", "192k", str(seg_mp4),
+            ]
+            ok, _ = run_ffmpeg(cmd)
+            if ok and seg_mp4.exists():
+                parts.append(seg_mp4)
+                mm, ss = divmod(int(round(cur_t)), 60)
+                hh, mm = divmod(mm, 60)
+                stamp_s = f"{hh:02d}:{mm:02d}:{ss:02d}" if hh else f"{mm:02d}:{ss:02d}"
+                title_s = (ent.get("title") or ent.get("hook") or f"Highlight {i + 1}")[:70]
+                chap_lines.append(f"{stamp_s} {title_s}")
+                cur_t += dur_i
+        if len(parts) < 2:
+            return None
+        list_file = Path(d) / "concat.txt"
+        list_file.write_text("\n".join(f"file '{p.resolve().as_posix()}'" for p in parts), encoding="utf-8")
+        ok_cat, _ = run_ffmpeg([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "concat", "-safe", "0", "-i", str(list_file),
+            "-c", "copy", "-movflags", "+faststart", str(out_mp4),
+        ])
+        if ok_cat and out_mp4.exists():
+            chapters_txt.write_text("\n".join(chap_lines) + "\n", encoding="utf-8")
+            log(f"longform: created {out_mp4.name} ({len(parts)} segments, chapters -> {chapters_txt.name})")
+            sync_clip_to_drive(a, out_mp4, base, resolve_category(a, base, base))
+            return out_mp4
+    return None
 
 
 def srt_time(t: float) -> str:
@@ -1364,30 +1919,55 @@ STYLES = {   # colours are ASS BGR: &H00BBGGRR
 }
 
 
+def _script_font(text: str, language: str = "", default: str = "Arial") -> str:
+    try:
+        import viral_engine
+        return viral_engine.script_font_for_text(text, language=language, default=default)
+    except Exception:
+        return default
+
+
 def make_ass(cues, title: str, layout: str, out_h: int, cam_share: float, duration: float, caps: bool,
-             wordcues=None, style: str = "classic", hook_banner: bool = False) -> str:
-    """One .ass file with the hook title and the word captions."""
+             wordcues=None, style: str = "classic", hook_banner: bool = False,
+             language: str = "", safe_zone: str = "none", watermark: str = "",
+             two_tone_speakers: bool = False) -> str:
+    """One .ass file with hook title, auto Indic/CJK script font, 2nd-speaker cyan & safe zones."""
     h = out_h or 1920
     w = int(h * 9 / 16) // 2 * 2
     st_ = STYLES.get(style, STYLES["classic"])
+    sz = SAFE_ZONE_MARGINS.get(safe_zone or "none", SAFE_ZONE_MARGINS["none"])
     tsize, csize = round(h * st_["tsize"]), round(h * st_["csize"])
-    title_y = int(h * cam_share) if layout == "split" else (int(h * 0.50) if layout in ("podcast", "podcast-split") else int(h * 0.20))
-    cap_margin = round(h * 0.17)
+    base_ty = int(h * cam_share) if layout == "split" else (int(h * 0.50) if layout in ("podcast", "podcast-split") else int(h * 0.20))
+    if safe_zone and safe_zone != "none" and layout not in ("split", "half", "duo_split", "podcast", "podcast-split"):
+        title_y = max(base_ty, round(h * sz["top"] + tsize * 0.6))
+    else:
+        title_y = base_ty
+    cap_margin = round(h * sz["bottom"])
+
+    sample_txt = (title or "") + " " + " ".join(c[2] for c in (cues or [])[:12])
+    font_name = _script_font(sample_txt, language=language, default="Arial")
+
     head = ("[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
             f"PlayResX: {w}\nPlayResY: {h}\n\n[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, "
             "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
             "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            f"Style: Title,Arial,{tsize},{st_['tcolor']},&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,"
+            f"Style: Title,{font_name},{tsize},{st_['tcolor']},&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,"
             f"{3 if st_['box'] else 1},{max(3, round(tsize * (0.30 if st_['box'] else st_['thick'])))},0,5,60,60,0,1\n"
-            f"Style: Cap,Arial,{csize},{st_['ccolor']},&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,"
-            f"{max(3, round(csize * st_['thick'] * 0.9))},0,2,60,60,{cap_margin},1\n\n"
+            f"Style: Cap,{font_name},{csize},{st_['ccolor']},&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,"
+            f"{max(3, round(csize * st_['thick'] * 0.9))},0,2,60,60,{cap_margin},1\n"
+            f"Style: Cap2,{font_name},{csize},&H00FFE15C,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,"
+            f"{max(3, round(csize * st_['thick'] * 0.9))},0,2,60,60,{cap_margin},1\n"
+            f"Style: Watermark,{font_name},{max(22, round(h * 0.018))},&H75FFFFFF,&H00000000,&H55000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,9,40,40,{round(h * max(sz['top'], 0.04))},1\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
     lines = []
+    if watermark:
+        wm = ass_text(watermark.strip()[:40])
+        if wm:
+            lines.append(f"Dialogue: 2,{ass_time(0)},{ass_time(duration)},Watermark,,0,0,0,,{wm}")
     if title:
         wrapped = "\\N".join(textwrap.wrap(ass_text(title), 20))
         if hook_banner:
-            # Top 0-4.5s Hook Banner: high-retention scale pop-in & smooth fade-out
             hook_dur = min(4.5, duration) if duration > 5.5 else duration
             t_fade_start = int(max(0.0, hook_dur - 0.5) * 1000)
             t_fade_end = int(hook_dur * 1000)
@@ -1396,22 +1976,37 @@ def make_ass(cues, title: str, layout: str, out_h: int, cam_share: float, durati
         else:
             lines.append(f"Dialogue: 1,{ass_time(0)},{ass_time(duration)},Title,,0,0,0,,"
                          f"{{\\an5\\pos({w // 2},{title_y})}}{wrapped}")
-    if wordcues:                                        # one event per spoken word: that word lights up
+
+    spk_idx = 0
+    prev_cue_end = 0.0
+    if wordcues:
         for ci, (st, en, words) in enumerate(wordcues):
+            if two_tone_speakers and ci > 0 and (st - prev_cue_end) >= 0.65:
+                spk_idx = 1 - spk_idx
+            prev_cue_end = en
+            sty = "Cap2" if spk_idx == 1 else "Cap"
             line_after = wordcues[ci + 1][0] if ci + 1 < len(wordcues) else None
             texts = [ass_text(t.upper() if caps else t) for _, _, t in words]
             for i, (ws, we, _) in enumerate(words):
-                nxt = words[i + 1][0] if i + 1 < len(words) else None
+                nxt = words[i + 1][0] if i + 1 < len(wordcues[ci][2]) else None
                 end = nxt if (nxt is not None and nxt - we < 0.4) else we + (0.12 if nxt is not None else 0.25)
                 if nxt is None and line_after is not None:
                     end = min(end, line_after)
                 shown = " ".join(("{\\c" + st_["hl"] + "&\\fscx" + str(st_["pop"]) + "\\fscy" + str(st_["pop"]) + "}" + t + "{\\r}") if j == i else t
                                  for j, t in enumerate(texts))
-                lines.append(f"Dialogue: 0,{ass_time(ws)},{ass_time(end)},Cap,,0,0,0,,{shown}")
+                lines.append(f"Dialogue: 0,{ass_time(ws)},{ass_time(end)},{sty},,0,0,0,,{shown}")
     else:
-        for st, en, t in cues:
+        for ci, cue in enumerate(cues or []):
+            st, en, t = cue[0], cue[1], cue[2]
+            explicit_spk = cue[3] if len(cue) > 3 else None
+            if explicit_spk in (0, 1):
+                spk_idx = explicit_spk
+            elif two_tone_speakers and ci > 0 and (st - prev_cue_end) >= 0.65:
+                spk_idx = 1 - spk_idx
+            prev_cue_end = en
+            sty = "Cap2" if spk_idx == 1 else "Cap"
             t = ass_text(t.upper() if caps else t)
-            lines.append(f"Dialogue: 0,{ass_time(st)},{ass_time(en)},Cap,,0,0,0,,{t}")
+            lines.append(f"Dialogue: 0,{ass_time(st)},{ass_time(en)},{sty},,0,0,0,,{t}")
     return head + "\n".join(lines) + "\n"
 
 
@@ -1444,13 +2039,14 @@ Rules for the titles:
 - Do not identify real people from their faces. A streamer name may be used if given.
 - Do not reuse the wording or sentence shape of these recent titles: {recent}
 
-JOB 2b - find the real start and end. The clip window runs from 0 to {length} seconds and the strongest moment is at about {pos_rel} seconds. The transcript lines show [seconds from the window start]. Return keep_from and keep_to (seconds): the tightest range that contains the whole setup, the punchline or peak, and the reaction right after it. A joke or story needs its setup; a fight or action starts 2 to 3 seconds before the action begins and ends when it settles. Never start or end in the middle of a sentence. Keep at least 10 seconds. If the whole window is already right, return 0 and {length}.
+JOB 2b - find the real start and end. The clip window runs from 0 to {length} seconds and the strongest moment is at about {pos_rel} seconds. The transcript lines show [seconds from the window start]. Return keep_from and keep_to (seconds): the tightest complete narrative range that contains the whole setup, the punchline or peak, and the reaction right after it. A joke or story needs its full setup; a fight or action starts well before the buildup and ends when the aftermath settles. Never start or end in the middle of a sentence. Keep at least 30 seconds (between 30 and 115 seconds when the window permits; never cut short under 30s). If the window is already right, return 0 and {length}.
 
 JOB 3 - pick the best candidate, write a 1 to 2 sentence post description (plain words, no hashtags) and 5 relevant hashtags.
 
 Context:
 - Stream title: {stream_title}
 - Streamer: {streamer}
+- Creator memory: {creator_context}
 - Why this moment was picked: {why}
 - Chat reacted with: {chat}
 - Transcript with times (may be empty or wrong):
@@ -1475,6 +2071,7 @@ def title_prompt(n: int, info: dict) -> str:
         n=n, angles="; ".join(angles), banned=TITLE_BANNED, recent=" | ".join(recent) or "none yet",
         length=f"{info.get('length', 0):.0f}", pos_rel=f"{info.get('pos_rel', 0):.0f}",
         stream_title=info.get("stream_title") or "unknown", streamer=info.get("streamer") or "unknown",
+        creator_context=info.get("creator_context") or "none yet",
         why=info.get("why") or "unknown", said=(info.get("said") or "nothing clear")[:3500],
         chat=" | ".join(info.get("chat") or []) or "no chat available")
 
@@ -1577,7 +2174,14 @@ def parse_sweep_reply(text: str, lo: float, hi: float) -> list:
 class TitleWriter:
     """Looks at a few frames of a finished clip and writes the hook title with a vision model
     (Google Gemini or Anthropic Claude, whichever API key is set)."""
-    DEFAULT_MODEL = {"gemini": "gemini-1.5-flash", "claude": "claude-3-5-haiku-latest"}
+    DEFAULT_MODEL = {"gemini": "gemini-3.8-flash", "claude": "claude-3-5-haiku-latest"}
+    GEMINI_FALLBACKS = (
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-3.1-flash-lite",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+    )
 
     def __init__(self, a):
         self.a = a
@@ -1592,7 +2196,10 @@ class TitleWriter:
                            "Get a valid free key at https://aistudio.google.com")
         elif mode in ("auto", "claude") and cla and len(cla) > 30 and cla.startswith("sk-ant-"):
             self.provider, self.key = "claude", cla
-        self.model = a.title_model or (self.DEFAULT_MODEL[self.provider] if self.provider else "")
+        req_m = (a.title_model or "").strip()
+        if self.provider == "gemini" and req_m in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
+            req_m = ""
+        self.model = req_m or (self.DEFAULT_MODEL[self.provider] if self.provider else "")
         self.base = os.environ.get("CLIPWATCHER_TITLE_URL", "")      # for testing against a local fake server
         self.warned = set()
         self.recent: list = []                                       # last titles, so the next ones differ
@@ -1617,33 +2224,53 @@ class TitleWriter:
 
     def _ask(self, prompt: str, frames: list):
         """One call to the vision model. Returns the reply text, or None (after warning) on failure."""
-        url, headers, body = title_request(self.provider, self.model, self.key, prompt, frames, self.base)
-        for attempt in range(3):
-            try:
-                req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
-                with urllib.request.urlopen(req, timeout=150) as r:
-                    resp = json.loads(r.read().decode("utf-8", "replace"))
-                return title_response(self.provider, resp)
-            except urllib.error.HTTPError as e:
-                detail = e.read().decode("utf-8", "replace")
-                m = re.search(r'"message":\s*"([^"]+)"', detail)
-                reason = (m.group(1) if m else detail[:150]).strip()
-                gc = body.get("generationConfig", {})
-                if e.code == 400 and "thinkingConfig" in gc and re.search(r"think", reason, re.I):
-                    gc.pop("thinkingConfig")          # this model doesn't accept it
-                    continue
-                if e.code in (429, 500, 502, 503) and attempt < 2:
-                    time.sleep(4 * (attempt + 1))
-                    continue
-                hint = " (check the key and --title-model)" if e.code in (400, 401, 403, 404) else ""
-                self._warn(f"{self.provider} said HTTP {e.code}: {reason[:140]}{hint}")
-                return None
-            except (TimeoutError, OSError) as e:      # slow network / busy model: try again
-                if attempt < 2:
-                    log(f"title: the AI is slow to answer ({type(e).__name__}), trying again...")
-                    continue
-                self._warn(f"no answer from {self.provider} after 3 tries ({str(e)[:80]}) - check your internet / try again")
-                return None
+        models = [self.model]
+        if self.provider == "gemini" and not self.base:
+            models.extend(m for m in self.GEMINI_FALLBACKS if m not in models)
+        last_warn = ""
+        for idx, m_use in enumerate(models):
+            url, headers, body = title_request(self.provider, m_use, self.key, prompt, frames, self.base)
+            max_tries = 2 if (self.provider == "gemini" and idx < len(models) - 1) else 3
+            for attempt in range(max_tries):
+                try:
+                    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
+                    with urllib.request.urlopen(req, timeout=150) as r:
+                        resp = json.loads(r.read().decode("utf-8", "replace"))
+                    if m_use != self.model:
+                        self.model = m_use
+                    return title_response(self.provider, resp)
+                except urllib.error.HTTPError as e:
+                    detail = e.read().decode("utf-8", "replace")
+                    m = re.search(r'"message":\s*"([^"]+)"', detail)
+                    reason = (m.group(1) if m else detail[:150]).strip()
+                    gc = body.get("generationConfig", {})
+                    if e.code == 400 and "thinkingConfig" in gc:
+                        gc.pop("thinkingConfig", None)          # this model doesn't accept it
+                        continue
+                    if e.code == 404 and idx < len(models) - 1:
+                        last_warn = f"HTTP {e.code} on {m_use}"
+                        break
+                    if e.code in (429, 500, 502, 503):
+                        if attempt < max_tries - 1:
+                            time.sleep(3 * (attempt + 1))
+                            continue
+                        if idx < len(models) - 1:
+                            last_warn = f"HTTP {e.code} on {m_use}"
+                            break
+                    hint = " (check the key and --title-model)" if e.code in (400, 401, 403, 404) else ""
+                    self._warn(f"{self.provider} said HTTP {e.code}: {reason[:140]}{hint}")
+                    return None
+                except (TimeoutError, OSError) as e:      # slow network / busy model: try again
+                    if attempt < max_tries - 1:
+                        log(f"title: the AI is slow to answer ({type(e).__name__}), trying again...")
+                        continue
+                    last_warn = str(e)[:80]
+                    if idx < len(models) - 1:
+                        break
+                    self._warn(f"no answer from {self.provider} after trying {models[0]}..{m_use} ({last_warn})")
+                    return None
+        if last_warn:
+            self._warn(f"{self.provider} models unavailable ({last_warn})")
         return None
 
     def sweep(self, path: Path, start: float, length: float, transcript: str = "", k: int = 4, n: int = 16) -> list:
@@ -1727,6 +2354,12 @@ class Asr:
             return
         if importlib.util.find_spec("faster_whisper"):
             from faster_whisper import WhisperModel  # noqa: PLC0415
+            if self.device == "auto" and sys.platform == "win32":
+                try:
+                    import ctypes
+                    ctypes.WinDLL("cublas64_12.dll")
+                except OSError:
+                    self.device = "cpu"
             log(f"speech-to-text: loading '{self.name}' (faster-whisper; the first time it downloads the model)")
             self.model, self.kind = WhisperModel(self.name, device=self.device, compute_type="auto" if self.device == "auto" else "int8"), "fw"
         else:
@@ -1780,7 +2413,7 @@ class Transcriber:
         """Whisper-style result for [start, start+length] of the recording, or None."""
         if self.failed:
             return None
-        wav = Path(tempfile.gettempdir()) / f"cw_sub_{threading.get_ident()}.wav"
+        wav = Path(tempfile.gettempdir()) / f"cw_sub_{os.getpid()}_{threading.get_ident()}.wav"
         try:
             if not extract_wav(src, start, length, wav):
                 return None
@@ -1805,10 +2438,81 @@ SPEECH_HYPE = ["no way", "let's go", "lets go", "oh my god", "omg", "oh my gosh"
                "i'm dead", "i'm dying", "yooo", "what is that", "are you serious", "i can't", "shut up",
                "oh shit", "we won", "i did it", "let him cook", "sheesh", "what the", "oh my", "no no", "yes yes"]
 SPEECH_WEAK = ["bro", "dude", "wow", "damn", "come on", "ahh", "ayo", "yes", "lol", "haha"]   # common filler: counts a little
-WEIGHTS = {"chat": 1.0, "audio": 1.0, "motion": 0.7, "speech": 1.0, "ai": 1.3}
+WEIGHTS = {"chat": 1.0, "audio": 1.0, "motion": 0.7, "speech": 1.0, "ai": 1.3, "hype": 1.15}
 BASE_WEIGHTS = dict(WEIGHTS)
 CONF_RANK = {"low": 0, "med": 1, "high": 2}
 SNAP_FWD = 4.0   # extra footage needed after the clip end when snapping to a pause
+
+
+def emit_progress(clip_name: str, stage: str, pct: int, idx: int = 0, total: int = 0) -> None:
+    """Emit structured JSON progress event for the Studio web UI."""
+    try:
+        payload = {"clip": clip_name, "stage": stage, "pct": int(pct), "idx": int(idx), "total": int(total)}
+        sys.stdout.write("@@PROGRESS " + json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    except OSError:
+        pass
+
+
+def resolve_category(a, title: str = "", extra_text: str = "") -> str:
+    """Determine destination subfolder/category from --category, --profile, or keywords."""
+    cat = getattr(a, "category", "") or "auto"
+    if cat.lower() != "auto":
+        return cat
+    prof = (getattr(a, "profile", "") or "").lower()
+    text_to_check = f"{title} {getattr(a, 'stream_title', '')} {getattr(a, 'channel', '')} {extra_text}".lower()
+    if prof == "cricket" or any(k in text_to_check for k in ("cricket", "wicket", "six", "ipl", "t20", "bowled", "catch")):
+        return "cricket"
+    if prof == "gaming" or any(k in text_to_check for k in ("game", "gameplay", "valorant", "minecraft", "gta", "twitch", "streamer", "speed")):
+        return "gaming"
+    if prof == "movies" or any(k in text_to_check for k in ("movie", "film", "scene", "cinema", "trailer", "dialogue", "hollywood", "bollywood", "actor")):
+        return "movies"
+    return prof if prof else ""
+
+
+def sync_clip_to_drive(a, dst: Path, base: str, cat: str = "") -> Path | None:
+    """Copy rendered MP4 ONLY to --sync-dir/<Category>/ and companion files (.jpg/.srt/_post.txt) to --info-sync-dir (or <dest>/info/)."""
+    sync_target = getattr(a, "sync_dir", None)
+    info_sync_target = getattr(a, "info_sync_dir", None)
+    if (not sync_target and not info_sync_target) or not dst.exists():
+        return None
+    try:
+        def _resolve_cat_dir(root_p: Path) -> Path:
+            sub_name = cat
+            if cat and root_p.exists():
+                for sf in root_p.iterdir():
+                    if sf.is_dir() and sf.name.lower() == cat.lower():
+                        sub_name = sf.name
+                        break
+            out_p = root_p / sub_name if sub_name else root_p
+            out_p.mkdir(parents=True, exist_ok=True)
+            return out_p
+
+        dest_p: Path | None = None
+        if sync_target:
+            dest_p = _resolve_cat_dir(Path(sync_target))
+            shutil.copy2(str(dst), str(dest_p / dst.name))
+
+        if info_sync_target:
+            info_dest = _resolve_cat_dir(Path(info_sync_target))
+        elif dest_p is not None:
+            info_dest = dest_p / "info"
+            info_dest.mkdir(parents=True, exist_ok=True)
+        else:
+            info_dest = None
+
+        if info_dest is not None:
+            id_dir = info_dir(dst)
+            for ext in (".jpg", ".srt", "_post.txt"):
+                cand = id_dir / f"{base}{ext}"
+                if cand.exists():
+                    shutil.copy2(str(cand), str(info_dest / f"{base}{ext}"))
+
+        log(f"drive: synced '{dst.name}' -> videos={dest_p or 'none'} | info={info_dest or 'none'}")
+        return dest_p or info_dest
+    except Exception as e:  # noqa: BLE001
+        log(f"drive: sync error ({e})")
+        return None
 
 
 def text_score(text: str, extra=()) -> tuple[float, list]:
@@ -1908,7 +2612,7 @@ class SpeechScorer:
         if self.failed:
             return None
         a = self.a
-        wav = Path(tempfile.gettempdir()) / f"cw_speech_{threading.get_ident()}.wav"
+        wav = Path(tempfile.gettempdir()) / f"cw_speech_{os.getpid()}_{threading.get_ident()}.wav"
         try:
             if not extract_wav(path, max(0.0, pos - 10), 14, wav):
                 return None
@@ -2219,13 +2923,15 @@ class ClipMaker:
                 post = reaction_end(lv, 0.5, lo, pos, a.min_post, a.max_post)
                 log(f"      clip length: the action lasted ~{post:.0f}s after the moment")
         end = min(pos + post, have)
-        clip_max_len = a.max_len
+        clip_min_len = min(float(getattr(a, "min_len", 30.0)), max(8.0, have * 0.5))
+        clip_max_len = min(118.0, float(getattr(a, "max_len", 115.0)))
 
         # Short video copyright & fair-use rule:
         # Never take 100% of a short video (avoids Content ID duplicate video flags / copyright matches).
         # For videos under 90s, extract a punchy highlight capped at ~25-30s.
         if have <= 90.0:
             target_dur = min(30.0, max(18.0, have * 0.60))
+            clip_min_len = min(18.0, max(8.0, have * 0.45))
             clip_max_len = min(clip_max_len, 32.0)
             start = max(0.0, pos - (target_dur * 0.45))
             end = min(have, start + target_dur)
@@ -2260,9 +2966,16 @@ class ClipMaker:
             log(f"clip: skipped a {conf.upper()} moment at {pos:.0f}s (--min-conf {a.min_conf})")
             return
 
-        hi = min(have, end + 8.0)
+        hi = min(have, max(end + 8.0, start + clip_min_len + 6.0))
         if utts:                                           # sentence-aware cut
             start, end = sentence_bounds(utts, start, end, pos, ctx_lo, hi, clip_max_len)
+            if end - start < clip_min_len and have > clip_min_len + 2.0:
+                deficit = clip_min_len - (end - start)
+                s_exp = max(ctx_lo, start - deficit * 0.55)
+                e_exp = min(hi, s_exp + clip_min_len)
+                if e_exp - s_exp < clip_min_len:
+                    s_exp = max(0.0, min(ctx_lo, e_exp - clip_min_len))
+                start, end = sentence_bounds(utts, s_exp, e_exp, pos, min(ctx_lo, s_exp), min(have, max(hi, e_exp)), clip_max_len)
             wide = sentence_bounds(utts, ctx_lo, end, pos, ctx_lo, hi, clip_max_len)
         else:
             if not a.no_snap:                              # no speech found: at least don't cut inside a sound
@@ -2270,9 +2983,14 @@ class ClipMaker:
                 e2 = min(snap_to_pause(rec.path, end, 1.0, SNAP_FWD), have)
                 if e2 - s2 >= 3 and s2 < pos < e2:
                     start, end = s2, e2
+            if end - start < clip_min_len and have > clip_min_len + 2.0:
+                start = max(0.0, min(start, pos - clip_min_len * 0.48))
+                end = min(have, start + clip_min_len)
+                if end - start < clip_min_len:
+                    start = max(0.0, end - clip_min_len)
             if end - start > clip_max_len:
                 end = min(have, start + clip_max_len)
-            wide = (start, end)
+            wide = (min(ctx_lo, start), max(end, min(have, start + clip_min_len)))
         length = end - start
         if length < 3:
             log("clip: not enough footage for this moment, skipped")
@@ -2290,8 +3008,15 @@ class ClipMaker:
         elif self.titles is not None and self.titles.ready:
             sp0 = m.chat
             wlen = wide[1] - wide[0]
+            creator_ctx = ""
+            try:
+                import viral_engine
+                creator_ctx = viral_engine.creator_context_text(getattr(a, "streamer", "") or getattr(a, "channel", ""))
+            except Exception:  # noqa: BLE001
+                pass
             res = self.titles.write(rec.path, wlen, {
-                "stream_title": getattr(a, "stream_title", ""), "streamer": a.streamer, "why": why,
+                "stream_title": getattr(a, "stream_title", ""), "streamer": a.streamer,
+                "creator_context": creator_ctx, "why": why,
                 "said": transcript_lines(utts, wide[0], wide[1]) or m.speech_text, "pos_rel": pos - wide[0],
                 "chat": [x[:80] for x in (sp0.samples if sp0 else [])]}, start=wide[0])
             title = res["title"]
@@ -2302,12 +3027,24 @@ class ClipMaker:
             if title:
                 log(f'title: "{title}"' + (f"  (AI rating {res['rating']}/10, best of {len(res['candidates'])})"
                                            if res["rating"] is not None else ""))
-            ref = refine_window(utts, wide, res["keep_from"], res["keep_to"], pos, max_len=a.max_len)
+            ref = refine_window(utts, wide, res["keep_from"], res["keep_to"], pos, min_len=clip_min_len, max_len=clip_max_len)
             if ref is not None:
-                start, end = ref
-                log(f"      AI picked the start and end of the story: {end - start:.0f}s")
+                if getattr(a, "profile", "") in ("cricket", "sports"):
+                    # Keep pre-impact bowling delivery + ball hit before the appeal/commentary roar
+                    start = min(ref[0], max(wide[0], pos - max(10.0, a.pre)))
+                    end = max(ref[1], min(wide[1], pos + max(10.0, a.min_post)))
+                    if end - start > clip_max_len:
+                        end = min(wide[1], start + clip_max_len)
+                else:
+                    start, end = ref
+                    log(f"      AI picked the start and end of the story: {end - start:.0f}s")
             else:
                 start, end = max(wide[0], start), min(wide[1], end)
+                if end - start < clip_min_len and (wide[1] - wide[0]) >= clip_min_len:
+                    start = max(wide[0], min(start, pos - clip_min_len * 0.45))
+                    end = min(wide[1], start + clip_min_len)
+                    if end - start < clip_min_len:
+                        start = max(wide[0], end - clip_min_len)
             length = end - start
         why_not = self._reserve(rec.path, start, end, pos)
         if why_not == "overlap":
@@ -2322,17 +3059,49 @@ class ClipMaker:
         wc = make_word_cues(cres) if (cres and a.caption_style == "words") else None
         transcript = " ".join(c[2] for c in cues) or m.speech_text
 
-        # 3) one encode with everything burned in
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        base = f"{a.channel}_{stamp}_{conf.upper()}_{sources}"
+        # 3) Optional silence tightening + single-pass encode with everything burned in
+        cat = resolve_category(a, title, m.speech_text)
+        try:
+            import review as _rev
+            base = _rev.build_clean_clip_stem(
+                a.clip_dir,
+                category=cat,
+                streamer=getattr(a, "streamer", "") or getattr(a, "stream_title", ""),
+                title=title,
+                fallback_channel=a.channel,
+            )
+        except Exception:
+            base = f"{a.channel}_{datetime.now().strftime('%Y%m%d-%H%M%S')}_{conf.upper()}_{sources}"
         dst = a.clip_dir / f"{base}.mp4"
+        render_src, render_start, render_len = rec.path, start, length
+        tight_tmp = None
+        if getattr(a, "tighten", False) and length > 8.0:
+            silences = detect_silence_intervals(rec.path, start, length)
+            keeps = keep_intervals_from_silences(length, silences)
+            if len(keeps) >= 2 and (length - sum(b - a0 for a0, b in keeps)) >= 1.5:
+                tight_tmp = a.clip_dir / f".{base}_tight.mp4"
+                ok_t, t_len = build_tightened_source(rec.path, start, keeps, tight_tmp)
+                if ok_t and t_len >= (clip_min_len if have > 90.0 and length >= clip_min_len else 5.0):
+                    render_src, render_start, render_len = tight_tmp, 0.0, t_len
+                    cues, wc = remap_captions_for_tighten(cues, wc, keeps)
+                    log(f"      tighten: trimmed dead air {length:.1f}s -> {render_len:.1f}s")
+                else:
+                    tight_tmp.unlink(missing_ok=True)
+                    tight_tmp = None
+
         ass = None
         use_caps = bool(cues) and a.burn_subs and not a.no_subs
-        if title or use_caps:
+        lang_code = (result or {}).get("language", "") if isinstance(result, dict) else getattr(a, "lang", "")
+        if title or use_caps or getattr(a, "watermark", ""):
             ass = a.clip_dir / f"{base}.ass"
-            ass.write_text(make_ass(cues if use_caps else [], title, a.layout, a.out_height, a.cam_share,
-                                    length, a.layout == "split", wc if use_caps else None, a.style,
-                                    hook_banner=True), encoding="utf-8")
+            ass.write_text(make_ass(
+                cues if use_caps else [], title, a.layout, a.out_height, a.cam_share,
+                render_len, a.layout == "split", wc if use_caps else None, a.style,
+                hook_banner=True, language=lang_code,
+                safe_zone=getattr(a, "safe_zone", "none"),
+                watermark=getattr(a, "watermark", ""),
+                two_tone_speakers=a.layout in ("podcast", "podcast-split", "podcast_cut", "duo_split"),
+            ), encoding="utf-8")
         if not getattr(a, "_res_checked", False):
             a._res_checked = True
             try:
@@ -2343,29 +3112,83 @@ class ClipMaker:
                     " - lower than 1080p, so vertical clips will look soft; use --quality best (or a 1080p stream)"))
             except (StopIteration, ValueError, OSError):
                 pass
+        dynamic_vf = None
+        pre_crop_vf = None
+        split = None
+        enh_mode = getattr(a, "enhance", "shader") or "shader"
+        hint_str = f"{getattr(a, 'profile', '')} {getattr(a, 'category', '')}".strip()
         if a.layout in ("podcast", "podcast-split"):
             try:
                 import viral_engine
                 out_w = int((a.out_height or 1920) * 9 / 16) // 2 * 2
                 mfc = viral_engine.MultiFaceClusterer(target_w=out_w, target_h=a.out_height or 1920)
                 x1, x2, _ = mfc.detect_speakers(rec.path, start, length)
-                split = {"speaker1": x1, "speaker2": x2}
+                split = {"speaker1": x1, "speaker2": x2, "safe_zone": getattr(a, "safe_zone", "none")}
             except Exception:
-                split = {"speaker1": 0.25, "speaker2": 0.75}
-        elif a.layout == "split":
+                split = {"speaker1": 0.25, "speaker2": 0.75, "safe_zone": getattr(a, "safe_zone", "none")}
+        elif a.layout == "podcast_cut":
+            try:
+                import framing_engine
+                out_h = a.out_height or 1920
+                out_w = int(out_h * 9 / 16) // 2 * 2
+                turns = framing_engine.extract_speech_turns_from_words(cues, clip_start_s=0.0)
+                dynamic_vf, pre_crop_vf = _build_podcast_cut_filters(
+                    render_src, render_start, render_len, out_w, out_h,
+                    reaction_zoom=getattr(a, "reaction_zoom", False),
+                    peak_rel_s=pos - start,
+                    enh_mode=enh_mode,
+                    hint_str=hint_str,
+                    speech_turns=turns,
+                )
+            except Exception:
+                dynamic_vf = None
+        elif a.layout == "crop":
+            try:
+                import framing_engine
+                out_h = a.out_height or 1920
+                out_w = int(out_h * 9 / 16) // 2 * 2
+                is_sports = (
+                    getattr(a, "profile", "") in ("cricket", "sports")
+                    or getattr(a, "category", "").lower() == "cricket"
+                )
+                if enh_mode in ("ai", "ai_max"):
+                    pre_crop_vf = framing_engine.build_pre_upscale_crop_filter(
+                        rec.path, start, length, sports_mode=is_sports,
+                    )
+                dynamic_vf = framing_engine.build_dynamic_crop_filter(
+                    rec.path, start, length, out_w, out_h,
+                    reaction_zoom=getattr(a, "reaction_zoom", True),
+                    peak_rel_s=pos - start,
+                    sports_mode=is_sports,
+                    enhance="shader" if enh_mode in ("shader", "ai", "ai_max") else enh_mode,
+                    content_hint=hint_str,
+                )
+            except Exception:
+                dynamic_vf = None
+        elif a.layout in ("split", "basecam", "half", "duo_split", "circle_cam"):
             resolve_cam(a, rec.path, start, length)
             split = split_cfg(a)
         else:
-            split = None
+            split = {"safe_zone": getattr(a, "safe_zone", "none")}
         t_enc = time.time()
-        ok, err = cut_vertical(rec.path, start, length, dst, a.layout, a.out_height, a.crf, a.preset,
-                               split, ass, a.av_offset, not a.no_normalize)
+        ok, err = cut_vertical(
+            render_src, render_start, render_len, dst, a.layout, a.out_height, a.crf, a.preset,
+            split, ass, a.av_offset, not a.no_normalize,
+            dynamic_vf=dynamic_vf, safe_zone=getattr(a, "safe_zone", "none"),
+            enhance=enh_mode, content_hint=hint_str, pre_crop_vf=pre_crop_vf,
+        )
         if not ok and ass is not None:
             log(f"clip: text overlay failed ({err}); making the clip without text")
-            ok, err = cut_vertical(rec.path, start, length, dst, a.layout, a.out_height, a.crf, a.preset,
-                                   split, None, a.av_offset, not a.no_normalize)
+            ok, err = cut_vertical(
+                render_src, render_start, render_len, dst, a.layout, a.out_height, a.crf, a.preset,
+                split, None, a.av_offset, not a.no_normalize,
+                dynamic_vf=dynamic_vf, safe_zone=getattr(a, "safe_zone", "none"),
+                enhance=enh_mode, content_hint=hint_str, pre_crop_vf=pre_crop_vf,
+            )
         if ass is not None:
             ass.unlink(missing_ok=True)
+        if tight_tmp is not None:
+            tight_tmp.unlink(missing_ok=True)
         if not ok:
             log(f"clip: ffmpeg failed: {err}")
             return
@@ -2377,58 +3200,20 @@ class ClipMaker:
             write_srt(cues, info_dir(dst) / f"{base}.srt")
         save_post(dst, res if res["title"] else dict(res, title=title), transcript)
 
-        # Resolve destination category (cricket, gaming, movies, etc.)
-        cat = getattr(a, "category", "") or "auto"
-        if cat.lower() == "auto":
-            prof = (getattr(a, "profile", "") or "").lower()
-            text_to_check = f"{title} {getattr(a, 'stream_title', '')} {getattr(a, 'channel', '')} {dst.name}".lower()
-            if prof == "cricket" or any(k in text_to_check for k in ("cricket", "wicket", "six", "ipl", "t20", "bowled", "catch")):
-                cat = "cricket"
-            elif prof == "gaming" or any(k in text_to_check for k in ("game", "gameplay", "valorant", "minecraft", "gta", "twitch", "streamer", "speed")):
-                cat = "gaming"
-            elif prof == "movies" or any(k in text_to_check for k in ("movie", "film", "scene", "cinema", "trailer", "dialogue", "hollywood", "bollywood", "actor")):
-                cat = "movies"
-            elif prof:
-                cat = prof
-            else:
-                cat = ""
-
-        sync_target = getattr(a, "sync_dir", None)
-        if sync_target:
-            try:
-                sync_p = Path(sync_target)
-                sub_name = cat
-                if cat and sync_p.exists():
-                    for sf in sync_p.iterdir():
-                        if sf.is_dir() and sf.name.lower() == cat.lower():
-                            sub_name = sf.name
-                            break
-                dest_p = sync_p / sub_name if sub_name else sync_p
-                dest_p.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(str(dst), str(dest_p / dst.name))
-                thumb_f = info_dir(dst) / f"{base}.jpg"
-                if thumb_f.exists():
-                    shutil.copy2(str(thumb_f), str(dest_p / f"{base}.jpg"))
-                srt_f = info_dir(dst) / f"{base}.srt"
-                if srt_f.exists():
-                    shutil.copy2(str(srt_f), str(dest_p / f"{base}.srt"))
-                post_f = info_dir(dst) / f"{base}_post.txt"
-                if post_f.exists():
-                    shutil.copy2(str(post_f), str(dest_p / f"{base}_post.txt"))
-                log(f"drive: synced '{dst.name}' -> [{cat or 'root'}] ({dest_p})")
-            except Exception as e:  # noqa: BLE001
-                log(f"drive: sync error ({e})")
+        cat = cat if cat else resolve_category(a, title, dst.name)
+        sync_clip_to_drive(a, dst, base, cat)
 
         self.made += 1
         self.results.append((score, conf, dst.name))
         log(f"CLIP  {dst.name}  [{conf.upper()} {score:.1f}]  {why}  ({length:.0f}s, encoded in {time.time() - t_enc:.0f}s)")
+        emit_progress(dst.name, "done", 100, self.made, self.limit or 0)
 
         sp = m.chat
         v_metrics = compute_virality_metrics(score, m.ev, res.get("rating"), transcript, length)
         meta = {
             "time": datetime.now().isoformat(timespec="seconds"),
             "category": cat, "profile": getattr(a, "profile", ""),
-            "platform": a.platform, "channel": a.channel,
+            "platform": a.platform, "channel": a.channel, "streamer": getattr(a, "streamer", ""),
             "stream_title": getattr(a, "stream_title", ""), "clip": dst.name,
             "title": title, "ai_rating": res["rating"], "ai_reason": res["reason"],
             "virality_score": v_metrics["virality_score"],
@@ -2445,9 +3230,24 @@ class ClipMaker:
             "baseline_median": sp.median if sp else 0, "ratio": round(sp.ratio, 2) if sp else 0,
             "chatters": sp.users if sp else 0, "hype_share": round(sp.hype, 2) if sp else 0,
             "top_terms": sp.terms if sp else [], "samples": sp.samples if sp else [],
-            "recording": rec.path.name, "position_s": round(pos, 1),
-            "rec_start_s": round(start, 2), "length_s": round(length, 2),
+            "recording": rec.path.name, "recording_path": str(rec.path),
+            "position_s": round(pos, 1),
+            "rec_start_s": round(start, 2), "raw_start_s": round(start, 2),
+            "raw_end_s": round(end, 2), "length_s": round(length, 2),
+            "layout": getattr(a, "layout", "crop"),
+            "cam": getattr(a, "cam_resolved", None) or getattr(a, "cam", "auto"),
+            "style": getattr(a, "style", "classic"),
+            "caption_style": getattr(a, "caption_style", "words"),
+            "safe_zone": getattr(a, "safe_zone", "none"),
+            "reaction_zoom": bool(getattr(a, "reaction_zoom", True)),
+            "tighten": bool(getattr(a, "tighten", False)),
+            "language": (result or {}).get("language", "") if isinstance(result, dict) else "",
         }
+        try:
+            import viral_engine
+            viral_engine.update_creator_kb(getattr(a, "streamer", "") or a.channel, meta)
+        except Exception:  # noqa: BLE001
+            pass
         with self.jsonl_lock:
             with open(a.clip_dir / "clips.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps(meta, ensure_ascii=False) + "\n")
@@ -2782,11 +3582,19 @@ YT_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 def resolve_playlist_or_channel(url: str, max_items: int = 25) -> list[str]:
     """
     Expands a YouTube playlist or channel URL into a list of individual watch URLs.
-    If the URL is a regular single video or stream, returns [url].
+    If the URL is a regular single video or live stream, returns [url].
     """
-    u_low = url.lower()
+    u_low = url.strip().lower()
+    u_path = u_low.split("?", 1)[0].rstrip("/")
+    if (
+        u_path.endswith("/live")
+        or "/shorts/" in u_low
+        or "/clip/" in u_low
+        or ("watch?v=" in u_low and "&list=rd" in u_low)
+    ):
+        return [url]
     is_playlist = "playlist?list=" in u_low or "&list=" in u_low
-    is_channel_vids = ("youtube.com/@" in u_low or "youtube.com/channel/" in u_low) and ("/videos" in u_low or not "/watch" in u_low)
+    is_channel_vids = ("youtube.com/@" in u_low or "youtube.com/channel/" in u_low) and ("/videos" in u_low or "/streams" in u_low or "/watch" not in u_low)
     if not (is_playlist or is_channel_vids):
         return [url]
 
@@ -2806,7 +3614,7 @@ def resolve_playlist_or_channel(url: str, max_items: int = 25) -> list[str]:
             "--playlist-end", str(max_items),
             url
         ]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, encoding="utf-8", errors="replace")
         vids = []
         for line in r.stdout.splitlines():
             line = line.strip()
@@ -2836,8 +3644,19 @@ def parse_target(raw: str, platform: str = "auto") -> dict:
     raw = raw.strip()
     low = raw.lower()
     if platform == "auto":
-        yt = "youtube.com" in low or "youtu.be" in low or raw.startswith("@")
-        platform = "youtube" if yt else "twitch"
+        if "kick.com/" in low or "kick.com" == low:
+            platform = "kick"
+        else:
+            yt = "youtube.com" in low or "youtu.be" in low or raw.startswith("@")
+            platform = "youtube" if yt else "twitch"
+
+    if platform == "kick":
+        name = re.sub(r"^.*kick\.com/", "", raw, flags=re.I).strip("/@# ")
+        name = name.split("/")[0].split("?")[0]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,35}", name):
+            raise ValueError(f"'{raw}' doesn't look like a Kick channel name")
+        url = f"https://kick.com/{name}"
+        return dict(platform="kick", label="kick_" + name.lower(), stream_url=url, chat_url=url)
 
     if platform == "twitch":
         name = re.sub(r"^.*twitch\.tv/", "", raw, flags=re.I).strip("/@# ").lower()
@@ -2890,12 +3709,12 @@ PROFILES = {
     "just-chatting": dict(layout="crop", motion=False, audio_db=9.0, factor=2.5, min_conf="med"),
     "irl": dict(layout="crop", motion_factor=3.0, min_conf="med"),
     "highlights": dict(layout="crop", min_conf="high", cooldown=60.0),
-    "cricket": dict(layout="crop", audio_db=8.0, min_conf="med", pre=12.0, post=14.0,
-                    hype_words="six,out,bowled,caught,wicket,four,boundary,century,catch,unbelievable,review"),
+    "cricket": dict(layout="crop", audio_db=8.0, min_conf="med", pre=15.0, post=18.0, min_post=12.0, tighten=False,
+                    hype_words="six,out,bowled,caught,wicket,lbw,four,boundary,century,catch,unbelievable,review,edge"),
     "movies": dict(layout="crop", audio_db=6.0, min_conf="med", pre=12.0, post=14.0,
                    hype_words="scene,action,dialogue,fight,explosion,dramatic,climax,hero,entry"),
-    "sports": dict(layout="crop", audio_db=8.0, min_conf="med", pre=10.0, post=14.0,
-                   hype_words="goal,six,out,wicket,touchdown,save,penalty,unbelievable,insane"),
+    "sports": dict(layout="crop", audio_db=8.0, min_conf="med", pre=14.0, post=16.0, min_post=12.0, tighten=False,
+                   hype_words="goal,six,out,wicket,lbw,touchdown,save,penalty,unbelievable,insane"),
     "podcast": dict(layout="podcast", min_conf="med", audio_db=4.0, pre=14.0, post=16.0),
 }
 
@@ -2929,11 +3748,14 @@ def parse_args(argv=None):
     p.add_argument("--range", default="", metavar="FROM-TO", help="video mode: only look at this part, e.g. 2:00:00-5:30:00")
     p.add_argument("--fresh", action="store_true", help="video mode: scan again even if a saved scan exists")
     p.add_argument("--no-learn", action="store_true", help="don't adjust scoring from your Keep/Delete history")
-    p.add_argument("--platform", choices=["auto", "twitch", "youtube"], default="auto",
-                   help="auto-detected from the URL; set it for bare YouTube IDs")
-    p.add_argument("--profile", choices=sorted(PROFILES),
-                   help="preset for a kind of stream; any flag you add still overrides it "
-                        "(gaming=split layout, just-chatting=no motion, irl=calmer motion, highlights=only the best)")
+    p.add_argument("--platform", choices=["auto", "twitch", "youtube", "kick"], default="auto",
+                   help="auto-detected from the URL; set it for bare IDs or Kick channels")
+    p.add_argument("--focus", choices=["viral", "trending", "comedy", "gaming"], default="viral",
+                   help="AI clip selection bias (trending = drama/debate/hot takes, viral = all-around hooks)")
+    p.add_argument("--profile", choices=["auto"] + sorted(PROFILES),
+                   help="preset for a kind of stream, or 'auto' for AI Auto-Director")
+    p.add_argument("--auto-director", action="store_true",
+                   help="AI inspects video frames & title first to automatically choose best profile, layout, cam, style, zoom & folder")
     g = p.add_argument_group("spike detection")
     g.add_argument("--min", dest="min_msgs", type=int, default=8,
                    help="minimum messages in a bucket (quiet chats: try 5)")
@@ -2969,22 +3791,29 @@ def parse_args(argv=None):
     g.add_argument("--streamer", default="", help="streamer's name; the AI may use it in titles (e.g. Speed)")
     g.add_argument("--title", default="", help="skip the AI and put this exact text on every clip")
     g = p.add_argument_group("clip timing")
-    g.add_argument("--pre", type=float, default=15, help="seconds before the moment")
-    g.add_argument("--post", type=float, default=12, help="seconds after the moment (when --no-smart-length)")
-    g.add_argument("--max-pre", type=float, default=30,
+    g.add_argument("--pre", type=float, default=18, help="seconds before the moment")
+    g.add_argument("--post", type=float, default=16, help="seconds after the moment (when --no-smart-length)")
+    g.add_argument("--max-pre", type=float, default=35,
                    help="smart start: how far before the moment a joke/story setup may begin (seconds)")
-    g.add_argument("--max-len", type=float, default=75, help="longest clip allowed (seconds)")
+    g.add_argument("--min-len", type=float, default=30, help="minimum clip duration in seconds for VODs/streams")
+    g.add_argument("--max-len", type=float, default=115, help="longest clip allowed (seconds, under 120s)")
     g.add_argument("--no-smart-length", dest="smart_length", action="store_false",
                    help="always keep --post seconds after the moment instead of ending when the reaction dies down")
-    g.add_argument("--min-post", type=float, default=6, help="smart length: shortest time kept after the moment")
-    g.add_argument("--max-post", type=float, default=45, help="smart length: longest time kept after the moment")
+    g.add_argument("--min-post", type=float, default=15, help="smart length: shortest time kept after the moment")
+    g.add_argument("--max-post", type=float, default=75, help="smart length: longest time kept after the moment")
     g.add_argument("--lag", type=float, default=None,
                    help="seconds chat reacts after the event (default: 5 Twitch, 8 YouTube); raise it "
                         "if clips START too late (you miss the setup), lower it if too early")
     g = p.add_argument_group("video")
-    g.add_argument("--layout", choices=["crop", "blur", "split", "podcast"], default="crop",
-                   help="crop = center crop; podcast = dual-box stacked interview/podcast; "
-                        "split = face cam on top + gameplay below; blur = full frame over blurred background")
+    g.add_argument("--layout", choices=["auto"] + LAYOUT_CHOICES, default="crop",
+                   help="10 vertical layouts or 'auto' for AI Auto-Director selection")
+    g.add_argument("--safe-zone", choices=sorted(SAFE_ZONE_MARGINS), default="none",
+                   help="avoid UI overlays for tiktok, reels, or shorts")
+    g.add_argument("--reaction-zoom", action="store_true", default=True,
+                   help="subtle 12%% punch-in zoom on peak reaction moments")
+    g.add_argument("--no-reaction-zoom", dest="reaction_zoom", action="store_false",
+                   help="disable automatic reaction punch-in zoom")
+    g.add_argument("--watermark", default="", help="subtle corner channel watermark text (e.g. @mychannel)")
     g.add_argument("--cam", default="auto",
                    help="split layout: 'auto' finds the face cam by itself, or give x,y,w,h as fractions of the frame")
     g.add_argument("--cam-share", type=float, default=0.36, help="split layout: share of the height used by the face cam")
@@ -2998,7 +3827,9 @@ def parse_args(argv=None):
     g.add_argument("--no-burn-subs", action="store_true", help="don't burn captions into the video (a .srt file is still written to clips/info/)")
     g.add_argument("--preview", metavar="FILE", default=None,
                    help="save preview images of the layout for a recording/clip (rec/*.ts) and exit")
-    g.add_argument("--out-height", type=int, default=1920, help="output height (0 = native)")
+    g.add_argument("--out-height", type=int, default=1920, help="output height: 1920 (1080p), 2560 (2K QHD), 3840 (4K UHD)")
+    g.add_argument("--enhance", choices=["off", "shader", "ai", "ai_max"], default="shader",
+                   help="detail upscaling: off, shader (FSRCNNX/ArtCNN + CAS GPU 2K/4K), ai (Real-ESRGAN video), ai_max (Real-ESRGAN x4plus)")
     g.add_argument("--crf", type=int, default=18, help="x264 quality (lower = better, bigger file)")
     g.add_argument("--preset", default="fast", help="x264 preset (veryfast = quicker, medium = smaller)")
     g.add_argument("--av-offset", type=int, default=0, metavar="MS",
@@ -3006,6 +3837,9 @@ def parse_args(argv=None):
     g.add_argument("--min-rating", type=int, default=5, metavar="1-10",
                    help="with an AI key: skip clips the AI rates below this (0 = keep everything)")
     g.add_argument("--keep-wide", action="store_true", help="also save the uncropped 16:9 clip (lossless copy)")
+    g.add_argument("--tighten", action="store_true", help="trim dead-air silences >0.55s and tighten pacing automatically")
+    g.add_argument("--longform", action="store_true", help="after clipping, also build a 16:9 highlight reel + chapter timestamps")
+    g.add_argument("--control-dir", default="", help=argparse.SUPPRESS)
     g = p.add_argument_group("subtitles")
     g.add_argument("--no-subs", action="store_true", help="skip Whisper")
     g.add_argument("--whisper-model", default="base", help="tiny/base/small/medium/large")
@@ -3022,7 +3856,9 @@ def parse_args(argv=None):
     g.add_argument("--rec-dir", type=Path, default=HERE / "rec")
     g.add_argument("--clip-dir", type=Path, default=HERE / "clips")
     g.add_argument("--sync-dir", type=Path, default=None,
-                   help="auto-sync clips to a Google Drive or cloud sync folder (e.g. 'G:\\My Drive\\Viral_Clips')")
+                   help="auto-sync MP4 clips only to a Google Drive or cloud folder (e.g. 'G:\\My Drive\\Clips')")
+    g.add_argument("--info-sync-dir", type=Path, default=None,
+                   help="optional separate Drive/folder for companion .jpg/.srt/_post.txt files (defaults to <sync-dir>/<cat>/info)")
     g.add_argument("--category", default="auto",
                    help="destination category / subfolder in Google Drive (e.g. 'cricket', 'gaming', 'movies', or 'auto')")
     g.add_argument("--webhook", default="", help="Discord webhook URL to ping when a clip is ready")
@@ -3034,9 +3870,13 @@ def parse_args(argv=None):
     p.add_argument("--selftest", action="store_true", help="run offline logic tests and exit")
     p.add_argument("--version", action="version", version=f"clip-watcher {VERSION}")
     pre, _ = p.parse_known_args(argv)
-    if pre.profile:
+    if pre.profile and pre.profile in PROFILES:
         p.set_defaults(**PROFILES[pre.profile])
     a = p.parse_args(argv)
+    if getattr(a, "profile", "") == "auto" or getattr(a, "layout", "") == "auto":
+        a.auto_director = True
+        if getattr(a, "layout", "") == "auto":
+            a.layout = "crop"
     if a.selftest or a.doctor or a.review or a.ui:
         return a
     try:
@@ -3262,6 +4102,124 @@ def apply_learning(a) -> None:
         log("learning from your Keep/Delete choices: " + ", ".join(f"{k} x{v / BASE_WEIGHTS[k]:.2f}" for k, v in changed.items()))
 
 
+def apply_auto_director(a, path: Path | None = None, url: str = "") -> dict:
+    """Inspect video frames/title via Gemini Flash Vision + OpenCV geometry and configure best settings."""
+    try:
+        import viral_engine
+    except Exception:
+        return {}
+    gem = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+    plan = viral_engine.auto_direct_video(
+        video_path=path, url=url, api_key=gem,
+        title_hint=getattr(a, "stream_title", "") or getattr(a, "streamer", ""),
+        model=getattr(a, "title_model", "") or "",
+    )
+    if not plan:
+        return {}
+    prof = plan.get("profile", "highlights")
+    if prof in PROFILES:
+        for k, v in PROFILES[prof].items():
+            if hasattr(a, k) and k != "layout":
+                setattr(a, k, v)
+    a.profile = prof
+    a.layout = plan.get("layout") or "crop"
+    a.category = plan.get("category") or "auto"
+    a.focus = plan.get("focus") or "viral"
+    a.style = plan.get("style") or "bold"
+    a.reaction_zoom = bool(plan.get("reaction_zoom", True))
+    a.tighten = False if prof in ("cricket", "sports") else bool(plan.get("tighten", False))
+    if prof in ("cricket", "sports"):
+        a.pre = max(float(getattr(a, "pre", 12.0)), 14.0)
+        a.min_post = max(float(getattr(a, "min_post", 6.0)), 12.0)
+    if plan.get("cam") and plan["cam"] != "auto":
+        ci_p = plan.get("cam_info") or {}
+        if a.layout != "duo_split" or ci_p.get("cam2") or ci_p.get("is_duo_cam"):
+            a.cam_resolved = plan["cam"]
+    if plan.get("cam_info"):
+        a._cam_info = plan["cam_info"]
+    if plan.get("video_title"):
+        a.stream_title = plan["video_title"]
+    if plan.get("creator_name") and not getattr(a, "streamer", ""):
+        a.streamer = plan["creator_name"]
+    log(
+        f"AI Auto-Director [{plan.get('ai_model', 'auto')}]: profile={a.profile}, layout={a.layout}, "
+        f"focus={a.focus}, style={a.style}, zoom={a.reaction_zoom}, tighten={a.tighten} — {plan.get('reason', '')}"
+    )
+    return plan
+
+
+def apply_creator_dna(a, url: str = "", plan: dict | None = None, learn_missing: bool = False) -> dict:
+    """Apply Creator DNA (catchphrases, acting/speech style, viral hook tuning) to args before clipping."""
+    try:
+        sys.path.insert(0, str(HERE))
+        import creator_dna
+    except Exception:
+        return {}
+
+    p_map = plan or {}
+    cands = [
+        getattr(a, "streamer", ""),
+        p_map.get("creator_id", ""),
+        p_map.get("creator_name", ""),
+        p_map.get("channel_url", ""),
+        url,
+        getattr(a, "channel", ""),
+    ]
+    entry = None
+    for c in cands:
+        if c:
+            entry = creator_dna.lookup_creator_dna(str(c))
+            if entry:
+                break
+
+    if entry is None and learn_missing:
+        target = p_map.get("channel_url") or url or (f"@{a.streamer}" if getattr(a, "streamer", "") else "")
+        if target and (str(target).startswith("http") or str(target).startswith("@")):
+            try:
+                log(f"Creator DNA: studying channel speaking style & top-viewed clips for {target}...")
+                res = creator_dna.analyze_creator_dna(str(target), creator_hint=getattr(a, "streamer", ""))
+                if res.get("ok") and res.get("dna"):
+                    entry = res
+            except Exception:
+                entry = None
+
+    if not entry or not isinstance(entry.get("dna"), dict):
+        return {}
+
+    dna = entry["dna"]
+    if not getattr(a, "streamer", "") and entry.get("display_name"):
+        a.streamer = str(entry["display_name"]).strip()
+
+    existing_hw = [w.strip() for w in str(getattr(a, "hype_words", "") or "").split(",") if w.strip()]
+    seen_hw = {w.lower() for w in existing_hw}
+    added_hw: list[str] = []
+    for phrase in (dna.get("catchphrases") or [])[:10]:
+        pw = str(phrase).strip()
+        if pw and pw.lower() not in seen_hw:
+            seen_hw.add(pw.lower())
+            existing_hw.append(pw)
+            added_hw.append(pw)
+    if added_hw:
+        a.hype_words = ",".join(existing_hw)
+
+    prof = getattr(a, "profile", "")
+    is_auto = getattr(a, "auto_director", False) or prof == "auto"
+    if is_auto and prof not in ("cricket", "sports"):
+        if dna.get("focus") in ("viral", "trending", "comedy", "gaming") and not getattr(a, "focus", ""):
+            a.focus = dna["focus"]
+        if isinstance(dna.get("pre_s"), (int, float)):
+            a.pre = max(15.0, float(dna["pre_s"]))
+        if isinstance(dna.get("post_s"), (int, float)):
+            a.post = max(15.0, float(dna["post_s"]))
+        a.min_post = max(15.0, float(getattr(a, "min_post", 15.0)))
+
+    log(
+        f"Creator DNA [{entry.get('display_name') or entry.get('creator_id')}]: "
+        f"{dna.get('acting_style', '')[:90]} | triggers+={len(added_hw)} | top_len={dna.get('best_clip_len_s', 32)}s"
+    )
+    return dna
+
+
 def fetch_vod(a) -> Path | None:
     """Download a VOD / video link with yt-dlp (YouTube, Twitch VODs and more) into rec/."""
     m = re.search(r"(?:v=|youtu\.be/|videos/)([\w-]{6,})", a.vod)
@@ -3284,21 +4242,21 @@ def fetch_vod(a) -> Path | None:
         return None
     qual_choice = str(getattr(a, "quality", "best")).lower()
     out_h = getattr(a, "out_height", 1920) or 1920
-    if qual_choice in ("2k", "1440p") or out_h >= 2560:
-        fmt_sel = "bv*[height<=1440][ext=mp4]+ba[ext=m4a]/bv*[height<=1440]+ba/bv*+ba/b"
-        qual_msg = "highest available up to 2K (1440p)"
-    elif qual_choice in ("4k", "2160p"):
-        fmt_sel = "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b"
-        qual_msg = "highest available up to 4K (2160p)"
+    if qual_choice in ("4k", "2160p") or out_h >= 3840:
+        fmt_sel = "bv*[height<=2160]+ba/bv*+ba/b"
+        qual_msg = "highest native 4K (2160p VP9/AV1/H264)"
+    elif qual_choice in ("2k", "1440p") or out_h >= 2560:
+        fmt_sel = "bv*[height<=2160]+ba/bv*[height<=1440]+ba/bv*+ba/b"
+        qual_msg = "highest available (4K/2K QHD)"
     elif qual_choice == "720p":
         fmt_sel = "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b"
         qual_msg = "up to 720p"
     elif qual_choice == "1080p":
         fmt_sel = "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b"
         qual_msg = "up to 1080p"
-    else:  # "best" or default: preserve highest native broadcast clarity
-        fmt_sel = "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b"
-        qual_msg = "highest available (2K/4K/1080p)"
+    else:  # "best" or default: pull full native 4K/2K without dropping VP9/AV1
+        fmt_sel = "bv*[height<=2160]+ba/bv*+ba/b"
+        qual_msg = "highest native broadcast clarity (4K/2K/1080p)"
     log(f"downloading {a.vod} ({qual_msg}; this can take a while for long streams)...")
     base = base_exe + ["--no-playlist", "-f", fmt_sel, "--merge-output-format", "mp4",
             "-o", str(a.rec_dir / "vod_%(id)s.%(ext)s"), "--print", "after_move:filepath", "--no-simulate"]
@@ -3367,12 +4325,13 @@ def run_viral_pipeline(a, path: Path, rec: Recording, transcriber, offset: float
     """Professional full-transcript semantic story extraction (OpusClip/Klap architecture)."""
     import viral_engine
     gem_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
-    segmenter = viral_engine.SemanticSegmenter(gem_key, getattr(a, "title_model", "") or "gemini-1.5-flash")
+    segmenter = viral_engine.SemanticSegmenter(gem_key, getattr(a, "title_model", "") or "gemini-3.8-flash")
     if not segmenter.is_available():
-        log("viral engine: no valid GEMINI_API_KEY set (expected 'AIzaSy...'). Set it in .env to enable semantic viral clipping.")
+        log("viral engine: no valid GEMINI_API_KEY set. Set it in .env to enable semantic viral clipping.")
         return 0
 
     log("viral engine: transcribing full audio with Whisper for semantic story extraction...")
+    emit_progress("whisper", "transcribing", 10, 0, a.top or 5)
     t0_trans = time.time()
     res = transcriber.transcribe(path, offset, span)
     if not res:
@@ -3389,8 +4348,18 @@ def run_viral_pipeline(a, path: Path, rec: Recording, transcriber, offset: float
         log("viral engine: no spoken words found in transcript.")
         return 0
 
-    log(f"viral engine: analyzing {len(words)} spoken words with Gemini to find viral hooks & narratives...")
-    segments = segmenter.extract_viral_segments(words, top_k=a.top or 5)
+    creator_key = getattr(a, "streamer", "") or a.channel
+    creator_ctx = viral_engine.creator_context_text(creator_key)
+    events_timeline = list(getattr(a, "_hype_timeline", None) or [])
+    log(f"viral engine: analyzing {len(words)} spoken words with Gemini ({segmenter.model}) to find viral hooks...")
+    emit_progress("gemini", "scoring_hooks", 25, 0, a.top or 5)
+    segments = segmenter.extract_viral_segments(
+        words,
+        top_k=a.top or 5,
+        events_timeline=events_timeline,
+        creator_context=creator_ctx,
+        focus=getattr(a, "focus", "viral"),
+    )
     if not segments:
         log("viral engine: AI identified no high-retention viral segments.")
         return 0
@@ -3413,44 +4382,137 @@ def run_viral_pipeline(a, path: Path, rec: Recording, transcriber, offset: float
         s0 = seg["start_s"]
         e0 = seg["end_s"]
         length = e0 - s0
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        base = f"{a.channel}_{stamp}_VIRAL_{v_score}pts_{idx+1}"
+        cat = resolve_category(a, seg["suggested_title"], seg.get("topic", ""))
+        try:
+            import review as _rev
+            base = _rev.build_clean_clip_stem(
+                a.clip_dir,
+                category=cat,
+                streamer=getattr(a, "streamer", "") or getattr(a, "stream_title", ""),
+                title=seg["suggested_title"],
+                fallback_channel=a.channel,
+            )
+        except Exception:
+            base = f"{a.channel}_{datetime.now().strftime('%Y%m%d-%H%M%S')}_VIRAL_{v_score}pts_{idx+1}"
         dst = a.clip_dir / f"{base}.mp4"
         ass_path = a.clip_dir / f"{base}.ass"
+        emit_progress(dst.name, "rendering", 45, idx + 1, len(segments))
 
-        # Slice words for this clip
+        # Slice words for this clip + optional silence tightening
         clip_words = [w for w in words if w["start"] >= s0 - 0.2 and w["end"] <= e0 + 0.5]
+        lang_code = (res or {}).get("language", "") if isinstance(res, dict) else getattr(a, "lang", "")
+        render_src, render_start, render_len = path, s0, length
+        tight_tmp = None
+        if getattr(a, "tighten", False) and length > 8.0:
+            silences = detect_silence_intervals(path, s0, length)
+            keeps = keep_intervals_from_silences(length, silences)
+            if len(keeps) >= 2 and (length - sum(b - a0 for a0, b in keeps)) >= 1.5:
+                tight_tmp = a.clip_dir / f".{base}_tight.mp4"
+                ok_t, t_len = build_tightened_source(path, s0, keeps, tight_tmp)
+                v_min = min(30.0, float(getattr(a, "min_len", 30.0))) if (span > 90.0 and length >= 30.0) else 5.0
+                if ok_t and t_len >= v_min:
+                    render_src, render_start, render_len = tight_tmp, 0.0, t_len
+                    remapped_w = []
+                    for w in clip_words:
+                        ns = remap_time_in_ranges(max(0.0, w["start"] - s0), keeps)
+                        ne = remap_time_in_ranges(max(0.0, w["end"] - s0), keeps)
+                        if ne - ns >= 0.05:
+                            remapped_w.append({"word": w["word"], "start": ns, "end": ne, "speaker": w.get("speaker", 0)})
+                    clip_words = remapped_w
+                    log(f"  tighten: trimmed dead air {length:.1f}s -> {render_len:.1f}s")
+                else:
+                    tight_tmp.unlink(missing_ok=True)
+                    tight_tmp = None
+
+        w_offset = 0.0 if tight_tmp is not None else s0
         if getattr(a, "karaoke", True) and clip_words and not a.no_subs:
-            viral_engine.generate_karaoke_ass(clip_words, ass_path, hook_title=seg["suggested_title"], clip_start_s=s0)
+            viral_engine.generate_karaoke_ass(
+                clip_words, ass_path, hook_title=seg["suggested_title"], clip_start_s=w_offset,
+                language=lang_code, safe_zone=getattr(a, "safe_zone", "none"), watermark=getattr(a, "watermark", ""),
+            )
         else:
             ass_path = None
 
-        log(f"  [VIRAL {v_score}/100 | Hook {h_score}/10] {s0:.1f}s - {e0:.1f}s ({length:.0f}s): {seg['suggested_title']}")
+        log(f"  [VIRAL {v_score}/100 | Hook {h_score}/10] {s0:.1f}s - {e0:.1f}s ({render_len:.0f}s): {seg['suggested_title']}")
         log(f"    Hook: \"{seg['hook']}\"")
         log(f"    Topic: {seg['topic']} | Reason: {seg['reason']}")
 
-        # Compute dynamic auto-framer or podcast multi-framer crop
+        # Compute full 10-layout Studio video filters with HoldMove + ShotCuts + Reaction Zoom
+        v_args_override = None
+        crop_filter = None
+        dynamic_vf = None
+        split = None
+        try:
+            import framing_engine
+        except Exception:
+            framing_engine = None
+        enh_mode = getattr(a, "enhance", "shader") or "shader"
+        hint_str = f"{getattr(a, 'profile', '')} {getattr(a, 'category', '')}".strip()
+        pre_crop_vf = None
         if a.layout in ("podcast", "podcast-split"):
             multi_framer = getattr(a, "_multi_framer", None)
             if multi_framer is None:
                 multi_framer = viral_engine.MultiFaceClusterer(target_w=target_w, target_h=target_h)
                 a._multi_framer = multi_framer
-            crop_filter = multi_framer.compute_dual_box_filter(path, s0, length)
+            crop_filter = multi_framer.compute_dual_box_filter(render_src, render_start, render_len)
+        elif a.layout == "podcast_cut":
+            if framing_engine is not None:
+                turns = framing_engine.extract_speech_turns_from_words(clip_words, clip_start_s=w_offset)
+                dynamic_vf, pre_crop_vf = _build_podcast_cut_filters(
+                    render_src, render_start, render_len, target_w, target_h,
+                    reaction_zoom=getattr(a, "reaction_zoom", False),
+                    enh_mode=enh_mode,
+                    hint_str=hint_str,
+                    speech_turns=turns,
+                )
+            crop_filter = dynamic_vf
         elif a.layout == "crop":
-            crop_filter = framer.compute_crop_box(path, s0, length)
-        else:
-            crop_filter = None
+            is_sports = (
+                getattr(a, "profile", "") in ("cricket", "sports")
+                or getattr(a, "category", "").lower() == "cricket"
+            )
+            if framing_engine is not None:
+                if enh_mode in ("ai", "ai_max"):
+                    pre_crop_vf = framing_engine.build_pre_upscale_crop_filter(
+                        render_src, render_start, render_len, sports_mode=is_sports,
+                    )
+                dynamic_vf = framing_engine.build_dynamic_crop_filter(
+                    render_src, render_start, render_len, target_w, target_h,
+                    reaction_zoom=getattr(a, "reaction_zoom", True),
+                    sports_mode=is_sports,
+                    enhance="shader" if enh_mode in ("shader", "ai", "ai_max") else enh_mode,
+                    content_hint=hint_str,
+                )
+            crop_filter = dynamic_vf or framer.compute_crop_box(render_src, render_start, render_len)
+        elif a.layout in ("split", "basecam", "half", "duo_split", "circle_cam", "blur", "fit"):
+            if a.layout in ("split", "basecam", "half", "duo_split", "circle_cam"):
+                resolve_cam(a, render_src, render_start, render_len)
+                split = split_cfg(a)
+            else:
+                split = {"safe_zone": getattr(a, "safe_zone", "none")}
+            if enh_mode == "shader" and target_h >= 2560:
+                sh_base = video_filter_args(a.layout, min(1920, target_h), split, safe_zone=getattr(a, "safe_zone", "none"))
+                v_args_override, sh_ok = _append_placebo_shader(sh_base, target_w, target_h, hint_str)
+                if not sh_ok:
+                    v_args_override = video_filter_args(a.layout, target_h, split, safe_zone=getattr(a, "safe_zone", "none"))
+            else:
+                v_args_override = video_filter_args(a.layout, target_h, split, safe_zone=getattr(a, "safe_zone", "none"))
         t_enc = time.time()
         ok, err = viral_engine.render_viral_vertical_clip(
-            path, s0, length, dst, ass_path=ass_path, crop_filter=crop_filter,
-            use_gpu=getattr(a, "gpu", True), target_w=target_w, target_h=target_h
+            render_src, render_start, render_len, dst, ass_path=ass_path, crop_filter=crop_filter,
+            use_gpu=getattr(a, "gpu", True), target_w=target_w, target_h=target_h,
+            v_args_override=v_args_override,
+            enhance=enh_mode, content_hint=hint_str, pre_crop_vf=pre_crop_vf,
         )
 
         if ass_path and ass_path.exists():
             ass_path.unlink(missing_ok=True)
+        if tight_tmp is not None:
+            tight_tmp.unlink(missing_ok=True)
 
         if not ok:
             log(f"  clip rendering failed: {err}")
+            emit_progress(dst.name, "failed", 100, idx + 1, len(segments))
             continue
 
         # Thumbnail
@@ -3476,24 +4538,45 @@ def run_viral_pipeline(a, path: Path, rec: Recording, transcriber, offset: float
         ]
         (info_dir(dst) / f"{base}_post.txt").write_text("\n".join(post_lines) + "\n", encoding="utf-8")
 
+        cat = cat if cat else resolve_category(a, seg["suggested_title"], f"{seg.get('topic', '')} {dst.name}")
+        sync_clip_to_drive(a, dst, base, cat)
+
         # Save JSON metadata
         meta = {
             "time": datetime.now().isoformat(timespec="seconds"),
-            "platform": a.platform, "channel": a.channel,
+            "category": cat, "profile": getattr(a, "profile", ""),
+            "platform": a.platform, "channel": a.channel, "streamer": getattr(a, "streamer", ""),
             "stream_title": getattr(a, "stream_title", ""), "clip": dst.name,
             "title": seg["suggested_title"], "virality_score": v_score, "hook_strength": h_score,
+            "ai_rating": max(1, min(10, round(v_score / 10))),
             "hook": seg["hook"], "topic": seg["topic"], "reason": seg["reason"],
             "hashtags": seg["hashtags"], "confidence": "high", "score": v_score / 10.0,
             "sources": ["semantic_ai", "whisper"],
             "signals": {"semantic": {"strength": v_score / 50.0, "detail": f"Virality {v_score}/100"}},
-            "said": seg["hook"], "recording": path.name, "position_s": round(s0, 1),
-            "rec_start_s": round(s0, 2), "length_s": round(length, 2),
+            "said": seg["hook"], "recording": path.name, "recording_path": str(path),
+            "position_s": round(s0, 1),
+            "rec_start_s": round(s0, 2), "raw_start_s": round(s0, 2),
+            "raw_end_s": round(e0, 2), "length_s": round(length, 2),
+            "layout": getattr(a, "layout", "crop"),
+            "cam": getattr(a, "cam_resolved", None) or getattr(a, "cam", "auto"),
+            "style": getattr(a, "style", "classic"),
+            "caption_style": getattr(a, "caption_style", "words"),
+            "safe_zone": getattr(a, "safe_zone", "none"),
+            "reaction_zoom": bool(getattr(a, "reaction_zoom", True)),
+            "tighten": bool(getattr(a, "tighten", False)),
+            "language": (res or {}).get("language", "") if isinstance(res, dict) else "",
         }
+        viral_engine.update_creator_kb(creator_key, meta)
         with open(a.clip_dir / "clips.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(meta, ensure_ascii=False) + "\n")
 
         made += 1
+        emit_progress(dst.name, "done", 100, idx + 1, len(segments))
         log(f"  CLIP CREATED: {dst.name} (exported in {time.time() - t_enc:.1f}s)")
+
+    if made >= 2 and getattr(a, "longform", False):
+        lf_entries = [{"raw_start_s": s["start_s"], "raw_end_s": s["end_s"], "title": s["suggested_title"]} for s in segments[:made]]
+        assemble_longform_reel(a, path, lf_entries)
 
     return made
 
@@ -3502,6 +4585,7 @@ def run_file(a) -> int:
     """Find the best moments in a finished video (a file, or a downloaded VOD) and cut clips from them."""
     a.rec_dir.mkdir(parents=True, exist_ok=True)
     a.clip_dir.mkdir(parents=True, exist_ok=True)
+    orig_vod = a.vod or ""
     if a.vod:
         path = fetch_vod(a)
         if path is None:
@@ -3517,6 +4601,23 @@ def run_file(a) -> int:
         return 1
     a.platform, a.channel, a.stream_title = "file", re.sub(r"[^\w.-]+", "_", path.stem)[:40] or "video", path.stem
     a.lag = 0.0
+    plan = {}
+    if getattr(a, "auto_director", False) or getattr(a, "profile", "") == "auto" or getattr(a, "layout", "") == "auto":
+        plan = apply_auto_director(a, path=path, url=orig_vod)
+    elif orig_vod:
+        try:
+            import viral_engine as _ve
+            _um = _ve._load_or_fetch_url_meta(orig_vod, cache_video=path)
+            if _um.get("title"):
+                a.stream_title = _um["title"]
+            if _um.get("creator_name") and not getattr(a, "streamer", ""):
+                a.streamer = _um["creator_name"]
+        except Exception:
+            pass
+    apply_creator_dna(
+        a, url=orig_vod, plan=plan,
+        learn_missing=bool(orig_vod and (getattr(a, "auto_director", False) or getattr(a, "profile", "") == "auto" or getattr(a, "mode", "auto") in ("auto", "viral"))),
+    )
     stop = threading.Event()
     transcriber = None if (a.no_subs or not have_asr()) else Transcriber(a)
     speech = SpeechScorer(a) if (transcriber is None and a.speech and have_asr()) else None
@@ -3551,10 +4652,38 @@ def run_file(a) -> int:
     if ai_scan:
         a.scan = "fast"
 
-    # --- 0) semantic viral story extraction (OpusClip/Klap mode) ---
+    # --- 0a) Collect YouTube Most-Replayed / VOD Chat Replay hype peaks (zero GPU cost) ---
+    hype_events = []
+    a._hype_timeline = []
+    if a.vod:
+        try:
+            import hype_signals
+            hype_info = hype_signals.collect_vod_hype(
+                a.vod, dur, cache_path=a.rec_dir / f"{path.stem}.hype.json", fresh=a.fresh
+            )
+            for ev in hype_info.get("events", []):
+                pt = float(ev.get("pos", 0.0))
+                if offset <= pt <= offset + span:
+                    hype_events.append(ev)
+                    a._hype_timeline.append(f"[{pt:.1f}s] {ev.get('detail', 'hype peak')} (score {ev.get('val', 0):.2f})")
+            if hype_events:
+                log(f"hype signals: found {len(hype_events)} audience/chat replay peak(s) from VOD metadata")
+        except Exception as e:  # noqa: BLE001
+            log(f"hype signals: skipped ({type(e).__name__})")
+
+    # --- 0b) semantic viral story extraction (OpusClip/Klap mode) ---
+    # For live cricket/sports matches in 'auto' mode, audio+motion spikes anchor on ball impact/appeals;
+    # for dialogue interviews/podcasts (including cricket player interviews), keep semantic viral extraction ON.
     gem_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+    is_interview_run = (
+        getattr(a, "layout", "") in ("podcast", "podcast-split", "podcast_cut")
+        or bool(re.search(r"\b(interview|meets|podcast|conversation|debate)\b", str(getattr(a, "stream_title", "") or ""), re.I))
+    )
     use_viral = (getattr(a, "mode", "auto") == "viral") or (
-        getattr(a, "mode", "auto") == "auto" and (gem_key.startswith("AIzaSy") or gem_key.startswith("AQ.") or len(gem_key) >= 20) and transcriber is not None and not a.no_subs
+        getattr(a, "mode", "auto") == "auto"
+        and (getattr(a, "profile", "") not in ("cricket", "sports") or is_interview_run)
+        and (gem_key.startswith("AIzaSy") or gem_key.startswith("AQ.") or len(gem_key) >= 20)
+        and transcriber is not None and not a.no_subs
     )
     if use_viral and transcriber is not None:
         made = run_viral_pipeline(a, path, rec, transcriber, offset, span, stop)
@@ -3631,6 +4760,9 @@ def run_file(a) -> int:
     for kind, pos, score, detail in found:
         strength = min(2.0, score / (a.audio_db if kind == "audio" else a.motion_factor))
         fusion.add(rec, kind, pos, strength, detail, None, now=0.0)
+    for ev in hype_events:
+        strength = min(2.0, 0.8 + float(ev.get("val", 0.5)) * 1.1)
+        fusion.add(rec, "hype", float(ev["pos"]), strength, ev.get("detail", "audience replay peak"), None, now=0.0)
     if not found and jump[0] > 0:
         if jump[1] <= a.warmup:
             log(f"diagnosis: the biggest sound jump was +{jump[0]:.0f} dB at {jump[1]:.1f}s, "
@@ -3643,14 +4775,13 @@ def run_file(a) -> int:
         else:
             log(f"diagnosis: a sound jump of +{jump[0]:.0f} dB was seen at {jump[1] / 60:.1f} min, but did not trigger a candidate clip.")
 
-    # Adaptive VOD thresholding:
-    # Modern YouTube videos/VODs are mastered and dynamic-range compressed,
-    # so relative sound spikes are ~1.8 to 5.0 dB rather than +9 dB.
-    if not fusion.open and jump[0] >= 1.8:
+    # Adaptive VOD & Per-Modality Peak Fallback:
+    # Ensure top audio peak AND top visual motion peak both contribute candidates even when the other fired first.
+    if jump[0] >= 1.8 and (not fusion.open or len(fusion.open) < (a.top or 3)):
         fusion.add(rec, "audio", jump[1], max(0.9, jump[0] / 3.0),
                    f"relative sound peak +{jump[0]:.1f} dB ({jump[2]:.0f} dBFS)", None, now=0.0)
         log(f"adaptive scan: captured relative sound peak +{jump[0]:.1f} dB at {jump[1]:.1f}s")
-    elif not fusion.open and dur <= 90:
+    if not fusion.open and dur <= 90:
         peak_t = jump[1] if jump[0] > 0 else (dur / 2.0)
         fusion.add(rec, "audio", peak_t, 1.0, f"short video highlight ({dur:.0f}s)", None, now=0.0)
         log(f"short video: video is {dur:.0f}s; clipping highlight around peak at {peak_t:.1f}s")
@@ -3720,13 +4851,14 @@ def run_file(a) -> int:
         pass
     if maker.spans:
         log(f"resuming: {len(maker.spans)} clip(s) from this video already exist" + (f" (target {a.top})" if a.top else ""))
-    pool = ThreadPoolExecutor(max_workers=3)
+    workers = 2 if (getattr(a, "out_height", 1920) or 1920) >= 2560 else 3
+    pool = ThreadPoolExecutor(max_workers=workers)
     try:
-        for i in range(0, len(cands), 3):
+        for i in range(0, len(cands), workers):
             if a.top and len(maker.spans) >= a.top:
                 break
             futs = []
-            for mo in cands[i:i + 3]:
+            for mo in cands[i:i + workers]:
                 rec.acquire()
                 futs.append(pool.submit(maker.make, mo))
             for f in futs:
@@ -3735,6 +4867,13 @@ def run_file(a) -> int:
         log("stopping...")
         stop.set()
     pool.shutdown(wait=True)
+    if maker.made >= 2 and getattr(a, "longform", False):
+        try:
+            all_meta = [json.loads(ln) for ln in (a.clip_dir / "clips.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+            rec_meta = [m0 for m0 in all_meta if m0.get("recording") == path.name][-maker.made:]
+            assemble_longform_reel(a, path, rec_meta)
+        except Exception:  # noqa: BLE001
+            pass
     log(f"done. {maker.made} clip(s) in {a.clip_dir}")
     if maker.results:
         best = sorted(maker.results, reverse=True)[:5]
@@ -3761,6 +4900,11 @@ def main() -> int:
     if a.file or a.vod:
         return run_file(a)
     apply_learning(a)
+    live_url = getattr(a, "chat_url", "") or getattr(a, "stream_url", "") or getattr(a, "channel", "")
+    live_plan = {}
+    if getattr(a, "auto_director", False) or getattr(a, "profile", "") == "auto" or getattr(a, "layout", "") == "auto":
+        live_plan = apply_auto_director(a, path=None, url=live_url)
+    apply_creator_dna(a, url=str(live_url), plan=live_plan, learn_missing=bool(getattr(a, "auto_director", False)))
 
     stop = threading.Event()
     det_lock = threading.Lock()
@@ -3770,8 +4914,12 @@ def main() -> int:
         with det_lock:
             det.add(ts, user, text)
 
-    chat = None if a.no_chat else (YouTubeChatReader(a, on_message, stop) if a.platform == "youtube"
-                                   else ChatReader(a.channel, on_message, stop))
+    if a.no_chat or a.platform == "kick":
+        chat = None
+        if a.platform == "kick" and not a.no_chat:
+            log("kick: live chat reader not enabled yet; detecting highlights via audio & visual motion")
+    else:
+        chat = YouTubeChatReader(a, on_message, stop) if a.platform == "youtube" else ChatReader(a.channel, on_message, stop)
     recorder = None if a.chat_only else Recorder(a, stop)
     media_events: queue.Queue = queue.Queue()
     media = (MediaWatcher(a, recorder, stop, media_events)
@@ -3815,6 +4963,11 @@ def main() -> int:
             log("titles: off (set GEMINI_API_KEY or ANTHROPIC_API_KEY to get AI-written titles; "
                 "or use --title \"text\")" if a.title_ai == "auto"
                 else f"titles: --title-ai {a.title_ai} needs its API key in the environment; titles are off")
+    control_dir = Path(a.control_dir) if getattr(a, "control_dir", "") else (a.rec_dir / ".controls")
+    control_dir.mkdir(parents=True, exist_ok=True)
+    mark_start_epoch = {"val": None}
+    auto_dir_refined = {"done": not (getattr(a, "auto_director", False) or getattr(a, "profile", "") == "auto" or getattr(a, "layout", "") == "auto")}
+
     if chat:
         chat.start()
     if recorder:
@@ -3824,9 +4977,62 @@ def main() -> int:
     try:
         while True:
             time.sleep(1)
+            if not auto_dir_refined["done"] and recorder is not None:
+                rec_probe = recorder.acquire_current()
+                if rec_probe is not None:
+                    try:
+                        if time.time() - rec_probe.t0 >= 10.0 and rec_probe.path.exists() and rec_probe.path.stat().st_size >= 2_000_000:
+                            auto_dir_refined["done"] = True
+                            apply_auto_director(a, path=rec_probe.path, url=getattr(a, "chat_url", "") or getattr(a, "stream_url", ""))
+                    finally:
+                        rec_probe.release()
             if a.stop_file and Path(a.stop_file).exists():
                 log("stop requested from the web page")
                 break
+
+            # Interactive Live Studio Controls (Clip Now / Mark Start-End)
+            try:
+                for sig_f in sorted(control_dir.glob("*.json")):
+                    try:
+                        payload = json.loads(sig_f.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        sig_f.unlink(missing_ok=True)
+                        continue
+                    target_lbl = str(payload.get("target") or "all").lower()
+                    if target_lbl not in ("all", "", a.channel.lower()):
+                        continue
+                    sig_f.unlink(missing_ok=True)
+                    act = str(payload.get("action") or "")
+                    if recorder is None:
+                        continue
+                    rec = recorder.acquire_current()
+                    if rec is None:
+                        log("studio control: ignored (stream is not recording yet)")
+                        continue
+                    rec_dur = max(5.0, time.time() - rec.t0)
+                    if act == "clip_now":
+                        dur_req = float(payload.get("dur") or 45.0)
+                        dur_req = max(12.0, min(rec_dur, dur_req))
+                        pos_now = max(4.0, rec_dur - dur_req * 0.35)
+                        log(f"STUDIO CLIP NOW: cutting last {dur_req:.0f}s around {pos_now:.0f}s")
+                        ingest(rec, "speech", pos_now, 2.5, f"manual Clip Now ({dur_req:.0f}s)")
+                    elif act == "mark_start":
+                        mark_start_epoch["val"] = time.time()
+                        rec.release()
+                        log(f"STUDIO MARK IN: start point anchored at REC {rec_dur:.0f}s")
+                    elif act == "mark_end":
+                        t_in = mark_start_epoch.get("val")
+                        mark_start_epoch["val"] = None
+                        if t_in is None:
+                            t_in = time.time() - 35.0
+                        elapsed_in = max(0.0, t_in - rec.t0)
+                        pos_mid = max(3.0, min(rec_dur - 1.0, (elapsed_in + rec_dur) / 2.0))
+                        log(f"STUDIO MARK OUT: clipping marked range {elapsed_in:.0f}s -> {rec_dur:.0f}s")
+                        ingest(rec, "speech", pos_mid, 2.5, f"manual Mark Cut ({rec_dur - elapsed_in:.0f}s)")
+                    else:
+                        rec.release()
+            except OSError:
+                pass
             with det_lock:
                 spikes = det.tick(time.time())
                 last = det.last
